@@ -149,6 +149,7 @@ def extract_and_translate(
             "mode": options.mode,
             "segments": segments,
             "options": options,
+            "burned_video_path": None,
             "updated_at": _now_iso(),
         }
     )

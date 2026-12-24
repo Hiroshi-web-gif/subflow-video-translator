@@ -12,6 +12,7 @@ from typing import Callable
 
 from .languages import normalize_lang_code, to_whisper_lang
 from .models import ProcessOptions, SubtitleSegment, WordTiming
+from .runtime import detect_ct2_device
 from .segmenter import resegment_words
 
 logger = logging.getLogger(__name__)
@@ -19,7 +20,7 @@ logger = logging.getLogger(__name__)
 ProgressCallback = Callable[[str, float, str], None]
 
 _MODEL_LOCK = threading.Lock()
-_MODEL_CACHE: dict[tuple[str, str], object] = {}
+_MODEL_CACHE: dict[tuple[str, str, str], object] = {}
 
 
 def has_audio_stream(video_path: str | Path) -> bool:
@@ -77,27 +78,23 @@ def _load_wav_float32(wav_path: Path):
     return audio
 
 
-def detect_ct2_device() -> tuple[str, str]:
-    """Use CUDA float16 automatically when an NVIDIA GPU is present (e.g. Colab T4), else CPU int8."""
-    try:
-        import ctranslate2
-
-        if ctranslate2.get_cuda_device_count() > 0:
-            return "cuda", "float16"
-    except Exception:
-        pass
-    return "cpu", "int8"
-
-
 class SpeechExtractor:
     """Extracts word-level timestamped subtitles from video audio tracks offline."""
 
     def __init__(self, cpu_threads: int | None = None) -> None:
         self.cpu_threads = cpu_threads or max(1, min(8, os.cpu_count() or 4))
 
-    def _get_model(self, model_size: str, compute_type: str | None = None):
-        device, auto_compute = detect_ct2_device()
-        eff_compute = compute_type or auto_compute
+    def _get_model(
+        self,
+        model_size: str,
+        compute_type: str | None = None,
+        force_cpu: bool = False,
+    ):
+        if force_cpu:
+            device, eff_compute = "cpu", "int8"
+        else:
+            device, auto_compute = detect_ct2_device()
+            eff_compute = compute_type or auto_compute
         key = (model_size, device, eff_compute)
         with _MODEL_LOCK:
             if key not in _MODEL_CACHE:
@@ -109,15 +106,58 @@ class SpeechExtractor:
                     device,
                     eff_compute,
                 )
-                kwargs: dict[str, object] = {"device": device, "compute_type": eff_compute}
-                if device == "cpu":
-                    kwargs["cpu_threads"] = self.cpu_threads
-                _MODEL_CACHE[key] = WhisperModel(model_size, **kwargs)
+                try:
+                    kwargs: dict[str, object] = {"device": device, "compute_type": eff_compute}
+                    if device == "cpu":
+                        kwargs["cpu_threads"] = self.cpu_threads
+                    _MODEL_CACHE[key] = WhisperModel(model_size, **kwargs)
+                except Exception as exc:
+                    if device != "cpu":
+                        logger.warning(
+                            "CUDA Whisper init failed (%s); falling back to CPU int8.",
+                            exc,
+                        )
+                        cpu_key = (model_size, "cpu", "int8")
+                        if cpu_key not in _MODEL_CACHE:
+                            _MODEL_CACHE[cpu_key] = WhisperModel(
+                                model_size,
+                                device="cpu",
+                                compute_type="int8",
+                                cpu_threads=self.cpu_threads,
+                            )
+                        return _MODEL_CACHE[cpu_key]
+                    raise
             return _MODEL_CACHE[key]
 
     def preload(self, model_size: str = "base") -> None:
         """Download and initialize the Whisper model ahead of time."""
         self._get_model(model_size)
+
+    def _transcribe_with_fallback(self, audio_array, whisper_lang: str | None, model_size: str):
+        model = self._get_model(model_size)
+        kwargs = dict(
+            language=whisper_lang,
+            beam_size=5,
+            best_of=5,
+            word_timestamps=True,
+            vad_filter=True,
+            vad_parameters=dict(
+                min_silence_duration_ms=320,
+                speech_pad_ms=120,
+            ),
+            condition_on_previous_text=False,
+        )
+        try:
+            segments_gen, info = model.transcribe(audio_array, **kwargs)
+            return list(segments_gen), info
+        except RuntimeError as exc:
+            # Handle missing libcudnn / libcublas during lazy CUDA kernel execution
+            if "cuda" in str(exc).lower() or "cudnn" in str(exc).lower() or "cublas" in str(exc).lower():
+                logger.warning("CUDA Whisper runtime failed (%s); retrying on CPU int8.", exc)
+                cpu_model = self._get_model(model_size, force_cpu=True)
+                segments_gen, info = cpu_model.transcribe(audio_array, **kwargs)
+                return list(segments_gen), info
+            raise
 
     def extract(
         self,
@@ -144,24 +184,13 @@ class SpeechExtractor:
             if audio_array.size == 0:
                 return [], ""
 
-            model = self._get_model(options.whisper_model)
             whisper_lang = to_whisper_lang(options.source_lang)
 
             if progress_cb:
                 progress_cb("speech", 0.15, "กำลังถอดเสียงพูดและจับเวลาคำต่อคำ...")
 
-            segments_gen, info = model.transcribe(
-                audio_array,
-                language=whisper_lang,
-                beam_size=5,
-                best_of=5,
-                word_timestamps=True,
-                vad_filter=True,
-                vad_parameters=dict(
-                    min_silence_duration_ms=320,
-                    speech_pad_ms=120,
-                ),
-                condition_on_previous_text=False,
+            segments_gen, info = self._transcribe_with_fallback(
+                audio_array, whisper_lang, options.whisper_model
             )
 
             detected_lang = normalize_lang_code(getattr(info, "language", "") or options.source_lang)

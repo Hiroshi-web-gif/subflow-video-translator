@@ -152,7 +152,29 @@
     refs.saveSegmentsBtn.disabled = !state.project || !isDirty;
   }
 
+  function syncRoiOverlayBounds() {
+    if (!refs.videoViewport || !refs.roiOverlay) return;
+    const vw = refs.videoPlayer.videoWidth || (state.project && state.project.width) || 16;
+    const vh = refs.videoPlayer.videoHeight || (state.project && state.project.height) || 9;
+    const cw = refs.videoViewport.clientWidth;
+    const ch = refs.videoViewport.clientHeight;
+    if (!cw || !ch || !vw || !vh) return;
+
+    const scale = Math.min(cw / vw, ch / vh);
+    const rw = vw * scale;
+    const rh = vh * scale;
+    const ox = (cw - rw) / 2;
+    const oy = (ch - rh) / 2;
+
+    refs.roiOverlay.style.inset = "auto";
+    refs.roiOverlay.style.left = `${ox}px`;
+    refs.roiOverlay.style.top = `${oy}px`;
+    refs.roiOverlay.style.width = `${rw}px`;
+    refs.roiOverlay.style.height = `${rh}px`;
+  }
+
   function updateRoiVisual() {
+    syncRoiOverlayBounds();
     const { x1, y1, x2, y2 } = state.roi;
     refs.roiBox.style.left = `${x1 * 100}%`;
     refs.roiBox.style.top = `${y1 * 100}%`;
@@ -392,21 +414,38 @@
           setDirty(true);
           renderSegments();
         } else if (act === "split") {
+          const splitAtWord = (txt) => {
+            const s = String(txt || "").trim();
+            if (s.length <= 2) return [s, s];
+            const mid = Math.floor(s.length / 2);
+            let best = -1;
+            let bestDist = Infinity;
+            for (let i = Math.floor(s.length * 0.25); i <= Math.ceil(s.length * 0.75); i++) {
+              if (s[i] === " " && Math.abs(i - mid) < bestDist) {
+                best = i;
+                bestDist = Math.abs(i - mid);
+              }
+            }
+            const cut = best >= 0 ? best : mid;
+            const left = s.slice(0, cut).trim() || s;
+            const right = s.slice(cut).trim() || s;
+            return [left, right];
+          };
           const midT = +((seg.start + seg.end) / 2).toFixed(3);
-          const oMid = Math.floor(seg.text.length / 2);
-          const tMid = Math.floor(seg.translated_text.length / 2);
+          const [oLeft, oRight] = splitAtWord(seg.text);
+          const [tLeft, tRight] = splitAtWord(seg.translated_text);
           const second = {
             ...seg,
             id: state.project.segments.length + 1,
             start: midT,
             end: seg.end,
-            text: seg.text.slice(oMid).trim() || seg.text,
-            translated_text: seg.translated_text.slice(tMid).trim() || seg.translated_text,
+            text: oRight,
+            translated_text: tRight,
             words: [],
           };
           seg.end = Math.max(seg.start + 0.1, +(midT - 0.02).toFixed(3));
-          seg.text = seg.text.slice(0, oMid).trim() || seg.text;
-          seg.translated_text = seg.translated_text.slice(0, tMid).trim() || seg.translated_text;
+          seg.text = oLeft;
+          seg.translated_text = tLeft;
           state.project.segments.splice(idx + 1, 0, second);
           renumberSegments();
           setDirty(true);
@@ -446,6 +485,9 @@
       if (proj.options.roi) {
         state.roi = { ...proj.options.roi };
         updateRoiVisual();
+      }
+      if (refs.opaqueBoxCheck) {
+        refs.opaqueBoxCheck.checked = Boolean(proj.options.opaque_box);
       }
       setMode(proj.options.mode || proj.mode || "hybrid");
     }
@@ -593,6 +635,7 @@
       roi: { ...state.roi },
       ocr_fps: Number(refs.ocrFpsInput.value) || 10,
       ocr_engine: refs.ocrEngineSelect.value || "auto",
+      opaque_box: Boolean(refs.opaqueBoxCheck && refs.opaqueBoxCheck.checked),
       glossary: parseGlossary(refs.glossaryInput.value),
     };
   }
@@ -811,7 +854,7 @@
 
     refs.roiBox.addEventListener("pointermove", (ev) => {
       if (!dragMode || !startPt) return;
-      const rect = refs.videoViewport.getBoundingClientRect();
+      const rect = refs.roiOverlay.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
       const dx = (ev.clientX - startPt.x) / rect.width;
       const dy = (ev.clientY - startPt.y) / rect.height;
@@ -948,6 +991,14 @@
     });
     refs.videoPlayer.addEventListener("timeupdate", updateLiveOverlay);
     refs.videoPlayer.addEventListener("seeked", updateLiveOverlay);
+    refs.videoPlayer.addEventListener("loadedmetadata", () => {
+      if (state.roiVisible) updateRoiVisual();
+      else syncRoiOverlayBounds();
+    });
+    window.addEventListener("resize", () => {
+      if (state.roiVisible) updateRoiVisual();
+      else syncRoiOverlayBounds();
+    });
 
     refs.stepBackBtn.addEventListener("click", () => {
       refs.videoPlayer.currentTime = Math.max(0, refs.videoPlayer.currentTime - 0.5);
@@ -977,7 +1028,8 @@
         if (!state.project) return;
         const fmt = btn.dataset.format;
         const variant = refs.exportVariantSelect.value || "translated";
-        const url = `/api/projects/${state.project.project_id}/export?format=${fmt}&variant=${variant}`;
+        const opaque = Boolean(refs.opaqueBoxCheck && refs.opaqueBoxCheck.checked);
+        const url = `/api/projects/${state.project.project_id}/export?format=${fmt}&variant=${variant}&opaque_box=${opaque}`;
         const a = document.createElement("a");
         a.href = url;
         a.click();

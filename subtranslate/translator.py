@@ -112,7 +112,7 @@ def _apply_glossary_post(text: str, glossary: dict[str, str]) -> str:
 
 
 class NLLB200CT2Translator:
-    """Runs Meta NLLB-200 quantized CTranslate2 models purely on CPU without PyTorch."""
+    """Runs Meta NLLB-200 quantized CTranslate2 models on GPU or CPU without PyTorch."""
 
     def __init__(self, engine: str = "nllb-600m", cpu_threads: int | None = None) -> None:
         if engine not in NLLB_REPOS:
@@ -121,14 +121,16 @@ class NLLB200CT2Translator:
         self.repo_id = NLLB_REPOS[engine]
         self.cpu_threads = cpu_threads or max(1, min(8, os.cpu_count() or 4))
 
-    def _load(self):
+    def _load(self, force_cpu: bool = False):
+        cache_key = f"{self.engine}:cpu" if force_cpu else self.engine
         with _NLLB_LOCK:
-            if self.engine in _NLLB_CACHE:
-                return _NLLB_CACHE[self.engine]
+            if cache_key in _NLLB_CACHE:
+                return _NLLB_CACHE[cache_key]
 
             import ctranslate2
             from huggingface_hub import snapshot_download
             from transformers import AutoTokenizer
+            from .runtime import detect_ct2_device
 
             logger.info("Resolving offline NLLB model '%s'...", self.repo_id)
             try:
@@ -137,17 +139,40 @@ class NLLB200CT2Translator:
                 logger.info("Downloading '%s' once for offline use...", self.repo_id)
                 model_dir = snapshot_download(self.repo_id, local_files_only=False)
 
-            device = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
-            compute_type = "float16" if device == "cuda" else "int8"
+            if force_cpu:
+                device, compute_type = "cpu", "int8"
+            else:
+                det_dev, _ = detect_ct2_device()
+                device = det_dev
+                compute_type = "auto" if device == "cuda" else "int8"
+
             logger.info("Loading NLLB model '%s' on %s (%s)...", self.repo_id, device, compute_type)
-            tr_kwargs: dict[str, object] = {"device": device, "compute_type": compute_type}
-            if device == "cpu":
-                tr_kwargs["inter_threads"] = 1
-                tr_kwargs["intra_threads"] = self.cpu_threads
-            translator = ctranslate2.Translator(model_dir, **tr_kwargs)
-            tokenizer = AutoTokenizer.from_pretrained(model_dir)
-            _NLLB_CACHE[self.engine] = (translator, tokenizer, model_dir)
-            return _NLLB_CACHE[self.engine]
+            try:
+                tr_kwargs: dict[str, object] = {"device": device, "compute_type": compute_type}
+                if device == "cpu":
+                    tr_kwargs["inter_threads"] = 1
+                    tr_kwargs["intra_threads"] = self.cpu_threads
+                translator = ctranslate2.Translator(model_dir, **tr_kwargs)
+            except Exception as exc:
+                if device != "cpu":
+                    logger.warning("CUDA NLLB init failed (%s); falling back to CPU int8.", exc)
+                    translator = ctranslate2.Translator(
+                        model_dir,
+                        device="cpu",
+                        compute_type="int8",
+                        inter_threads=1,
+                        intra_threads=self.cpu_threads,
+                    )
+                else:
+                    raise
+
+            try:
+                tokenizer = AutoTokenizer.from_pretrained(model_dir, fix_mistral_regex=False)
+            except TypeError:
+                tokenizer = AutoTokenizer.from_pretrained(model_dir)
+
+            _NLLB_CACHE[cache_key] = (translator, tokenizer, model_dir)
+            return _NLLB_CACHE[cache_key]
 
     def preload(self) -> str:
         _, _, model_dir = self._load()
@@ -177,14 +202,24 @@ class NLLB200CT2Translator:
                 tokens = tokenizer.convert_ids_to_tokens(encoded)
                 token_batches.append(tokens)
 
-            outputs = translator.translate_batch(
-                token_batches,
+            batch_kwargs = dict(
                 target_prefix=[[tgt_flores]] * len(token_batches),
                 beam_size=4,
                 repetition_penalty=1.15,
                 max_decoding_length=200,
                 batch_type="examples",
             )
+            try:
+                outputs = translator.translate_batch(token_batches, **batch_kwargs)
+            except RuntimeError as exc:
+                if "cuda" in str(exc).lower() or "cublas" in str(exc).lower() or "cudnn" in str(exc).lower():
+                    logger.warning("CUDA NLLB runtime error (%s); retrying batch on CPU int8.", exc)
+                    translator, tokenizer, _ = self._load(force_cpu=True)
+                    tokenizer.src_lang = src_flores
+                    outputs = translator.translate_batch(token_batches, **batch_kwargs)
+                else:
+                    raise
+
             for out in outputs:
                 hyp_tokens = out.hypotheses[0] if out.hypotheses else []
                 if hyp_tokens and hyp_tokens[0] == tgt_flores:

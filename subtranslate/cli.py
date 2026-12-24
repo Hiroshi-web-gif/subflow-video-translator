@@ -43,7 +43,11 @@ def cmd_process(args: argparse.Namespace) -> int:
         temp_dir_ctx = tempfile.TemporaryDirectory(prefix="subtrans_url_")
         print(f"Downloading video from URL: {input_target} ...", flush=True)
         dl_path, disp_name = download_video_from_url(input_target, Path(temp_dir_ctx.name))
-        print(f"  -> Saved as: {disp_name}", flush=True)
+        named_path = Path(temp_dir_ctx.name) / Path(disp_name).name
+        if dl_path != named_path:
+            dl_path.rename(named_path)
+            dl_path = named_path
+        print(f"  -> Saved as: {dl_path.name}", flush=True)
         input_target = str(dl_path)
         args.output_dir = str(out_base)
 
@@ -158,6 +162,10 @@ def cmd_inbox(args: argparse.Namespace) -> int:
 
 
 def cmd_models(args: argparse.Namespace) -> int:
+    from .runtime import detect_ct2_device
+
+    dev, ctype = detect_ct2_device()
+    print(f"Detected runtime compute device: {dev.upper()} ({ctype})")
     print(f"Pre-downloading Faster-Whisper model: {args.whisper_model} ...")
     SpeechExtractor().preload(args.whisper_model)
     print("  -> Faster-Whisper ready.")

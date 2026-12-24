@@ -94,3 +94,29 @@ def test_colab_notebook_valid_nbformat_and_python_syntax() -> None:
         ]
         src = "".join(src_lines)
         ast.parse(src, filename=f"colab_cell_{idx}.py")
+
+
+def test_requirements_and_pyproject_python313_compatible() -> None:
+    root = Path(__file__).resolve().parent.parent
+    reqs = (root / "requirements.txt").read_text(encoding="utf-8")
+    pyproj = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert "rapidocr-onnxruntime" not in reqs
+    assert "rapidocr-onnxruntime" not in pyproj
+    assert "rapidocr>=3.0.0" in reqs
+    assert "rapidocr>=3.0.0" in pyproj
+    assert "onnxruntime>=1.19.0" in reqs
+
+
+def test_server_project_id_validation_and_runtime_device() -> None:
+    from fastapi.testclient import TestClient
+    from subtranslate.runtime import detect_ct2_device
+    from subtranslate.server import app
+
+    dev, ctype = detect_ct2_device()
+    assert dev in {"cpu", "cuda"}
+    assert ctype in {"int8", "float16", "auto"}
+
+    client = TestClient(app)
+    r_bad = client.get("/api/projects/bad$id!")
+    assert r_bad.status_code == 400
+

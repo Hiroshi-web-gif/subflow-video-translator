@@ -62,7 +62,25 @@ def _join_words(words: list[WordTiming], no_space: bool) -> str:
     if not words:
         return ""
     if no_space:
-        text = "".join(w.word.strip() for w in words)
+        parts: list[str] = []
+        for w in words:
+            raw = w.word
+            tok = raw.strip()
+            if not tok:
+                continue
+            has_leading_space = raw != raw.lstrip()
+            adjacent_ascii = (
+                bool(parts)
+                and parts[-1][-1].isascii()
+                and parts[-1][-1].isalnum()
+                and tok[0].isascii()
+                and tok[0].isalnum()
+            )
+            if parts and (has_leading_space or adjacent_ascii):
+                parts.append(" " + tok)
+            else:
+                parts.append(tok)
+        text = "".join(parts)
     else:
         chunks: list[str] = []
         for w in words:

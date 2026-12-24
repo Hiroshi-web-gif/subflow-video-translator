@@ -17,7 +17,7 @@
 | หน้าที่ | โมเดล / เครื่องมือ | จุดเด่น |
 | :--- | :--- | :--- |
 | ถอดเสียงพูด + Time Stamp คำต่อคำ | **Faster-Whisper** (`CTranslate2`) + Silero VAD | สลับ `CUDA float16` / `CPU int8` อัตโนมัติ ไม่วนซ้ำช่วงเงียบหรือเพลง |
-| จับซับฝังภาพ (Hardsub OCR) | **RapidOCR (PP-OCRv4 ONNX)** + **Tesseract 5.3 LSTM** | ปรับกรอบ ROI `9:16` / `16:9` อัตโนมัติ + **Binary-search ระดับเฟรม** |
+| จับซับฝังภาพ (Hardsub OCR) | **RapidOCR v3 (PP-OCRv6 ONNX)** + **Tesseract 5.3 LSTM** | รองรับ Python 3.10–3.14 ปรับกรอบ ROI `9:16` / `16:9` อัตโนมัติ + **Binary-search ระดับเฟรม** |
 | แปลทุกภาษา → ภาษาไทย | **NLLB-200-distilled-600M (`ct2-int8`)** (`1.3B` / **Ollama**) | รองรับ 200+ ภาษา แคชคำแปลลง SQLite อัตโนมัติ + พจนานุกรมคำเฉพาะ |
 | ส่งออก & ฝังซับลงวิดีโอ | **FFmpeg `libass`** + ฟอนต์ไทย (`Noto Sans Thai` / `Waree`) | ส่งออก `.srt`, `.vtt`, `.ass`, `.json`, สองภาษา และโหมดกล่องพื้นหลังทึบปิดทับซับเดิม (`--opaque-box`) |
 

@@ -28,15 +28,68 @@ _RAPID_LOCK = threading.Lock()
 _RAPID_INSTANCE = None
 
 
+def _silence_rapidocr_loggers() -> None:
+    for name in list(logging.Logger.manager.loggerDict.keys()):
+        if "rapidocr" in name.lower():
+            logging.getLogger(name).setLevel(logging.ERROR)
+
+
 def _get_rapidocr():
+    """Initialize RapidOCR v3+ (Python 3.8-3.14) with fallback to legacy rapidocr_onnxruntime."""
     global _RAPID_INSTANCE
     with _RAPID_LOCK:
         if _RAPID_INSTANCE is None:
-            from rapidocr_onnxruntime import RapidOCR
+            try:
+                from rapidocr import RapidOCR
 
-            logger.info("Initializing RapidOCR ONNX engine...")
-            _RAPID_INSTANCE = RapidOCR()
+                logger.info("Initializing RapidOCR v3 ONNX engine...")
+                _RAPID_INSTANCE = RapidOCR(params={"Global.log_level": "error"})
+                _silence_rapidocr_loggers()
+            except ImportError:
+                from rapidocr_onnxruntime import RapidOCR as LegacyRapidOCR
+
+                logger.info("Initializing legacy RapidOCR ONNX engine...")
+                _RAPID_INSTANCE = LegacyRapidOCR()
         return _RAPID_INSTANCE
+
+
+def _rapidocr_detect_boxes(engine, roi_bgr: np.ndarray) -> list[list[list[float]]]:
+    """Run text-box detection across both RapidOCR v3 objects and legacy v1 tuples."""
+    out = engine(roi_bgr, use_det=True, use_cls=False, use_rec=False)
+    if out is None:
+        return []
+    if hasattr(out, "boxes"):
+        boxes = out.boxes
+        if boxes is None:
+            return []
+        return boxes.tolist() if hasattr(boxes, "tolist") else list(boxes)
+    if isinstance(out, tuple) and len(out) >= 1 and out[0]:
+        raw_boxes = out[0]
+        return raw_boxes.tolist() if hasattr(raw_boxes, "tolist") else list(raw_boxes)
+    return []
+
+
+def _rapidocr_recognize(engine, roi_bgr: np.ndarray) -> list[tuple[list[list[float]], str, float]]:
+    """Run full detection + recognition across both RapidOCR v3 objects and legacy v1 tuples."""
+    out = engine(roi_bgr, use_det=True, use_cls=False, use_rec=True)
+    if out is None:
+        return []
+    if hasattr(out, "boxes") and hasattr(out, "txts"):
+        if out.boxes is None or out.txts is None:
+            return []
+        boxes_list = out.boxes.tolist() if hasattr(out.boxes, "tolist") else list(out.boxes)
+        scores_list = list(out.scores) if getattr(out, "scores", None) is not None else [1.0] * len(out.txts)
+        return [
+            (box, str(txt), float(score))
+            for box, txt, score in zip(boxes_list, out.txts, scores_list)
+        ]
+    if isinstance(out, tuple) and len(out) >= 1 and out[0]:
+        entries = []
+        for item in out[0]:
+            box = item[0].tolist() if hasattr(item[0], "tolist") else list(item[0])
+            entries.append((box, str(item[1]), float(item[2])))
+        return entries
+    return []
 
 
 def _compute_signature(roi_bgr: np.ndarray) -> np.ndarray:
@@ -48,10 +101,8 @@ def _compute_signature(roi_bgr: np.ndarray) -> np.ndarray:
     target_h = max(32, min(96, int(round(h * (target_w / max(1, w))))))
     small = cv2.resize(roi_bgr, (target_w, target_h), interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    # Subtitle text creates crisp high-contrast edges; smooth out gentle background fades
     blurred = cv2.GaussianBlur(gray, (3, 3), 0)
     edges = cv2.Canny(blurred, 70, 180).astype(np.float32) / 255.0
-    # Pool edges and luminance into a quick comparison map
     luma = blurred.astype(np.float32) / 255.0
     return np.concatenate([edges.flatten(), luma.flatten() * 0.5])
 
@@ -90,7 +141,6 @@ def _crop_box(roi_bgr: np.ndarray, box: list[list[float]], pad: int = 8) -> np.n
     crop = roi_bgr[y1:y2, x1:x2]
     if crop.size == 0:
         return crop
-    # Upscale small crops for Tesseract LSTM accuracy
     scale = 2.0 if crop.shape[0] < 64 else 1.5
     return cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
@@ -98,16 +148,13 @@ def _crop_box(roi_bgr: np.ndarray, box: list[list[float]], pad: int = 8) -> np.n
 def _prepare_for_tesseract(crop_bgr: np.ndarray) -> np.ndarray:
     """Enhance white/yellow hardsub contrast on dark or busy video backgrounds."""
     gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
-    # Determine whether text is bright-on-dark (most subtitles) or dark-on-light
     border = np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])
     bg_median = float(np.median(border)) if border.size else 128.0
     if bg_median < 130.0:
-        # Bright text on dark background -> invert after Otsu so Tesseract sees black on white
         _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         out = cv2.bitwise_not(binary)
     else:
         _, out = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    # Add white margin so edge glyphs are never clipped
     return cv2.copyMakeBorder(out, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
 
 
@@ -135,19 +182,15 @@ def _read_roi_text(
         import pytesseract
 
         tess_lang = to_tesseract_lang(norm_lang if norm_lang != "auto" else "en")
-        boxes = None
+        boxes: list[list[list[float]]] = []
         if ocr_engine == "auto":
-            # Use RapidOCR DBNet text detector to get tight line crops before Tesseract LSTM
             try:
                 engine = _get_rapidocr()
-                det_res, _ = engine(roi_bgr, use_det=True, use_cls=False, use_rec=False)
-                if det_res:
-                    boxes = det_res
+                boxes = _rapidocr_detect_boxes(engine, roi_bgr)
             except Exception as exc:
                 logger.debug("RapidOCR det fallback to full ROI: %s", exc)
 
         if boxes:
-            # Sort boxes top-to-bottom, left-to-right
             boxes = sorted(boxes, key=lambda b: (round(min(p[1] for p in b) / 14), min(p[0] for p in b)))
             parts: list[str] = []
             confs: list[float] = []
@@ -174,14 +217,13 @@ def _read_roi_text(
                         words.append(ws)
                         box_confs.append(cf / 100.0)
                 if words:
-                    joiner = "" if norm_lang in {"ja", "zh", "zh-tw", "th"} else " "
+                    joiner = "" if norm_lang in {"ja", "zh", "zh-tw", "zh-hk", "zh-hant", "th"} else " "
                     parts.append(joiner.join(words))
                     confs.append(sum(box_confs) / len(box_confs))
             if parts:
                 return _clean_ocr_text(" ".join(parts)), round(sum(confs) / len(confs), 3)
             return "", 0.0
 
-        # Direct full-ROI Tesseract recognition
         scale = 2.0 if roi_bgr.shape[0] < 100 else 1.5
         upscaled = cv2.resize(roi_bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         prep = _prepare_for_tesseract(upscaled)
@@ -203,19 +245,18 @@ def _read_roi_text(
                 words.append(ws)
                 confs.append(cf / 100.0)
         if words:
-            joiner = "" if norm_lang in {"ja", "zh", "zh-tw", "th"} else " "
+            joiner = "" if norm_lang in {"ja", "zh", "zh-tw", "zh-hk", "zh-hant", "th"} else " "
             return _clean_ocr_text(joiner.join(words)), round(sum(confs) / len(confs), 3)
         return "", 0.0
 
-    # Default RapidOCR PP-OCRv4 (ultra fast + sharp CJK & English accuracy)
+    # Default RapidOCR PP-OCRv6 / PP-OCRv4 (ultra fast + sharp CJK & English accuracy)
     engine = _get_rapidocr()
-    res, _ = engine(roi_bgr, use_det=True, use_cls=False, use_rec=True)
-    if not res:
+    entries = _rapidocr_recognize(engine, roi_bgr)
+    if not entries:
         return "", 0.0
 
     items = []
-    for entry in res:
-        box, text, score = entry[0], entry[1], float(entry[2])
+    for box, text, score in entries:
         txt = _clean_ocr_text(text)
         if not txt or score < 0.55:
             continue
@@ -308,7 +349,6 @@ class HardsubOCRExtractor:
                     f"กำลังสแกนซับฝังภาพ (OCR ~{video_fps / step:.1f} fps, ROI {options.roi.y1:.2f}-{options.roi.y2:.2f})...",
                 )
 
-            # First pass: collect frame transitions using sequential read (much faster than seeking!)
             raw_windows: list[RawOCRWindow] = []
             prev_idx = -1
             prev_sig: np.ndarray | None = None
@@ -317,13 +357,11 @@ class HardsubOCRExtractor:
             active_lang = ""
             active_start_idx = 0
 
-            # Also keep reference to last stable frame signature to handle transitions accurately
             frame_idx = 0
             px1, py1, px2, py2 = roi_pixels
             ocr_calls = 0
 
             sampled_states: list[tuple[int, int, str, float, str]] = []
-            # Each tuple: (start_frame, end_frame, text, conf, lang)
             change_points: list[tuple[int, np.ndarray]] = []
 
             while True:
@@ -367,7 +405,6 @@ class HardsubOCRExtractor:
             if active_text:
                 sampled_states.append((active_start_idx, final_frame, active_text, active_conf, active_lang))
 
-            # Second pass: bisect exact boundary frames around each subtitle change for ~1-frame accuracy!
             if step > 1 and sampled_states:
                 if progress_cb:
                     progress_cb("ocr", 0.90, "กำลังปรับความแม่นยำ Time Stamp ระดับเฟรม...")
@@ -432,7 +469,6 @@ class HardsubOCRExtractor:
             max_gap=0.28,
         )
 
-        # Pick dominant language
         lang_counts: dict[str, int] = {}
         for seg in segments:
             if seg.detected_lang:

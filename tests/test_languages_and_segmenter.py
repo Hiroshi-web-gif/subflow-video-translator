@@ -28,6 +28,8 @@ from subtranslate.segmenter import (
         ("おはようございます、今日もいい天気ですね", "ja", "jpn_Jpan"),
         ("안녕하세요, 반갑습니다", "ko", "kor_Hang"),
         ("Bonjour, comment allez-vous aujourd'hui ?", "fr", "fra_Latn"),
+        ("Bienvenue à l'hôtel, vous êtes prêt ?", "fr", "fra_Latn"),
+        ("Você não sabe o que aconteceu hoje.", "pt", "por_Latn"),
         ("Hola, bienvenidos al canal", "es", "spa_Latn"),
         ("Привет, добро пожаловать", "ru", "rus_Cyrl"),
         ("Xin chào, rất vui được gặp bạn", "vi", "vie_Latn"),
@@ -100,3 +102,16 @@ def test_merge_adjacent_similar_ocr_eliminates_flicker() -> None:
     assert abs(merged[0].start - 0.50) < 0.05
     assert abs(merged[0].end - 2.55) < 0.05
     assert merged[1].text == "第二个字幕"
+
+
+def test_resegment_no_space_preserves_ascii_spaces() -> None:
+    words = [
+        WordTiming(word="ใช้", start=0.1, end=0.3),
+        WordTiming(word=" API", start=0.31, end=0.55),
+        WordTiming(word=" quota", start=0.56, end=0.85),
+        WordTiming(word="ฟรี", start=0.86, end=1.15),
+    ]
+    segs = resegment_words(words, lang="th")
+    assert len(segs) == 1
+    assert segs[0].text == "ใช้ API quotaฟรี"
+

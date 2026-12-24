@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import threading
 import uuid
@@ -13,9 +14,9 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from .exporter import (
     burn_subtitles_to_video,
@@ -36,8 +37,8 @@ from .models import (
     SubtitleSegment,
 )
 from .pipeline import extract_and_translate, probe_video
+from .runtime import detect_ct2_device
 from .segmenter import ensure_non_overlapping, shift_segments
-from .speech_extractor import detect_ct2_device
 from .translator import NLLB_REPOS, SubtitleTranslator, check_ollama_available
 
 logger = logging.getLogger(__name__)
@@ -49,13 +50,14 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="SubFlow — Offline Video Subtitle Studio", version="1.0.0")
+app = FastAPI(title="SubFlow — Offline Video Subtitle Studio", version="1.0.1")
 
 # Thread pool for CPU-intensive extraction/translation/FFmpeg jobs
 _EXECUTOR = ThreadPoolExecutor(max_workers=2)
 _STATE_LOCK = threading.Lock()
 _PROJECTS: dict[str, SubtitleProject] = {}
 _JOBS: dict[str, JobStatus] = {}
+_PROJECT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{4,32}$")
 
 
 def _now_iso() -> str:
@@ -63,6 +65,8 @@ def _now_iso() -> str:
 
 
 def _project_dir(project_id: str) -> Path:
+    if not _PROJECT_ID_RE.fullmatch(project_id or ""):
+        raise HTTPException(status_code=400, detail="Invalid project ID")
     return UPLOADS_DIR / project_id
 
 
@@ -82,6 +86,7 @@ def _save_project(project: SubtitleProject) -> None:
 
 
 def _load_project(project_id: str) -> SubtitleProject:
+    _project_dir(project_id)  # validate project_id format
     with _STATE_LOCK:
         if project_id in _PROJECTS:
             return _PROJECTS[project_id]
@@ -118,7 +123,7 @@ class RetranslateRequest(BaseModel):
     translator_engine: Literal["nllb-600m", "nllb-1.3b", "ollama", "none"] = "nllb-600m"
     ollama_model: str = "qwen2.5:7b"
     ollama_url: str = "http://localhost:11434"
-    glossary: dict[str, str] = Field(default_factory=dict)
+    glossary: dict[str, str] | None = None
 
 
 class BurnRequest(BaseModel):
@@ -133,7 +138,7 @@ class ImportUrlRequest(BaseModel):
 
 @app.get("/api/health")
 def api_health() -> dict[str, object]:
-    return {"status": "ok", "version": "1.0.0"}
+    return {"status": "ok", "version": "1.0.1"}
 
 
 @app.get("/api/capabilities")
@@ -375,7 +380,9 @@ def api_save_segments(project_id: str, body: SaveSegmentsRequest) -> SubtitlePro
     else:
         segs = [s.model_copy(update={"id": i + 1}) for i, s in enumerate(segs)]
 
-    updated = project.model_copy(update={"segments": segs, "updated_at": _now_iso()})
+    updated = project.model_copy(
+        update={"segments": segs, "burned_video_path": None, "updated_at": _now_iso()}
+    )
     _save_project(updated)
     return updated
 
@@ -383,6 +390,7 @@ def api_save_segments(project_id: str, body: SaveSegmentsRequest) -> SubtitlePro
 @app.post("/api/projects/{project_id}/retranslate")
 def api_retranslate(project_id: str, body: RetranslateRequest) -> SubtitleProject:
     project = _load_project(project_id)
+    eff_glossary = body.glossary if body.glossary is not None else project.options.glossary
     opts = project.options.model_copy(
         update={
             "source_lang": body.source_lang or project.options.source_lang,
@@ -390,7 +398,7 @@ def api_retranslate(project_id: str, body: RetranslateRequest) -> SubtitleProjec
             "translator_engine": body.translator_engine,
             "ollama_model": body.ollama_model,
             "ollama_url": body.ollama_url,
-            "glossary": body.glossary or project.options.glossary,
+            "glossary": eff_glossary,
         }
     )
     translator = SubtitleTranslator()
@@ -410,6 +418,7 @@ def api_retranslate(project_id: str, body: RetranslateRequest) -> SubtitleProjec
             "segments": new_segs,
             "target_lang": opts.target_lang,
             "options": opts,
+            "burned_video_path": None,
             "updated_at": _now_iso(),
         }
     )
@@ -422,12 +431,14 @@ def api_export(
     project_id: str,
     format: Literal["srt", "vtt", "ass", "json"] = Query("srt"),
     variant: ExportVariant = Query("translated"),
+    opaque_box: bool | None = Query(None),
 ) -> Response:
     project = _load_project(project_id)
     stem = Path(project.video_filename).stem
     tag = f"bi_{project.target_lang}" if variant == "bilingual" else (
         "orig" if variant == "original" else project.target_lang
     )
+    eff_opaque = project.options.opaque_box if opaque_box is None else opaque_box
     if format == "srt":
         content = render_srt(project, variant=variant)
         media = "application/x-subrip; charset=utf-8"
@@ -435,7 +446,7 @@ def api_export(
         content = render_vtt(project, variant=variant)
         media = "text/vtt; charset=utf-8"
     elif format == "ass":
-        content = render_ass(project, variant=variant)
+        content = render_ass(project, variant=variant, opaque_box=eff_opaque)
         media = "text/plain; charset=utf-8"
     else:
         content = render_json(project)
@@ -464,7 +475,8 @@ def api_burn_video(project_id: str, body: BurnRequest) -> JobStatus:
                 project_id,
                 JobStatus(state="running", stage="burn", progress=45.0, message="กำลังเรนเดอร์ซับภาษาไทยลงไฟล์ MP4..."),
             )
-            out_mp4 = _project_dir(project_id) / f"burned_{body.variant}.mp4"
+            box_tag = "_box" if body.opaque_box else ""
+            out_mp4 = _project_dir(project_id) / f"burned_{body.variant}{box_tag}.mp4"
             burn_subtitles_to_video(
                 project.video_path,
                 project,
@@ -473,7 +485,14 @@ def api_burn_video(project_id: str, body: BurnRequest) -> JobStatus:
                 font_name=body.font_name,
                 opaque_box=body.opaque_box,
             )
-            updated = project.model_copy(update={"burned_video_path": str(out_mp4), "updated_at": _now_iso()})
+            updated_opts = project.options.model_copy(update={"opaque_box": body.opaque_box})
+            updated = project.model_copy(
+                update={
+                    "burned_video_path": str(out_mp4),
+                    "options": updated_opts,
+                    "updated_at": _now_iso(),
+                }
+            )
             _save_project(updated)
             _set_job(
                 project_id,
@@ -507,10 +526,11 @@ def api_get_burned_video(project_id: str) -> FileResponse:
     if not project.burned_video_path or not Path(project.burned_video_path).exists():
         raise HTTPException(status_code=404, detail="Burned video not ready yet")
     stem = Path(project.video_filename).stem
+    lang_tag = (project.target_lang or "th").strip() or "th"
     return FileResponse(
         path=project.burned_video_path,
         media_type="video/mp4",
-        filename=f"{stem}.th_subbed.mp4",
+        filename=f"{stem}.{lang_tag}_subbed.mp4",
     )
 
 

@@ -204,7 +204,10 @@ _RE_KHMER = re.compile(r"[\u1780-\u17ff]")
 _RE_LAO = re.compile(r"[\u0e80-\u0eff]")
 _RE_BENGALI = re.compile(r"[\u0980-\u09ff]")
 _RE_TAMIL = re.compile(r"[\u0b80-\u0bff]")
-_RE_VIET_DIACRITICS = re.compile(r"[ăâđêôơưĂÂĐÊÔƠƯảãạắằẳẵặấầẩẫậẻẽẹếềểễệỉĩịỏõọốồổỗộớờởỡợủũụứừửữựỳỷỹỵ]")
+_RE_VIET_DIACRITICS = re.compile(
+    r"[ăđơưĂĐƠƯảạắằẳẵặấầẩẫậẻẽẹếềểễệỉĩịỏọốồổỗộớờởỡợủũụứừửữựỳỷỹỵ"
+    r"ẢẠẮẰẲẴẶẤẦẨẪẬẺẼẸẾỀỂỄỆỈĨỊỎỌỐỒỔỖỘỚỜỞỠỢỦŨỤỨỪỬỮỰỲỶỸỴ]"
+)
 
 
 def normalize_lang_code(code: str | None) -> str:
