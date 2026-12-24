@@ -1,0 +1,298 @@
+"""Subtitle exporters (.srt, .vtt, .ass, .json) and FFmpeg Thai hardsub video burner."""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .models import ExportVariant, SubtitleProject, SubtitleSegment
+from .segmenter import format_ass_time, format_srt_time, format_vtt_time
+
+logger = logging.getLogger(__name__)
+
+_PREFERRED_THAI_FONTS = [
+    "Noto Sans Thai",
+    "Noto Looped Thai",
+    "Waree",
+    "Loma",
+    "Garuda",
+    "Kinnari",
+    "Umpush",
+    "FreeSerif",
+]
+
+
+def detect_thai_fonts() -> list[str]:
+    """List Thai-capable fonts installed on the system via fontconfig."""
+    try:
+        out = subprocess.check_output(
+            ["fc-list", ":lang=th", "family"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        )
+    except Exception:
+        return []
+    found: set[str] = set()
+    for line in out.splitlines():
+        for fam in line.split(","):
+            name = fam.strip()
+            if name:
+                found.add(name)
+    # Put preferred clean sans-serif Thai fonts first
+    ordered = [f for f in _PREFERRED_THAI_FONTS if f in found]
+    for f in sorted(found):
+        if f not in ordered:
+            ordered.append(f)
+    return ordered
+
+
+def pick_default_thai_font() -> str:
+    fonts = detect_thai_fonts()
+    return fonts[0] if fonts else "Noto Sans Thai"
+
+
+def _segment_text_for_variant(seg: SubtitleSegment, variant: ExportVariant) -> str:
+    orig = (seg.text or "").strip()
+    trans = (seg.translated_text or "").strip()
+    if variant == "original":
+        return orig or trans
+    if variant == "bilingual":
+        if trans and orig and trans != orig:
+            return f"{trans}\n{orig}"
+        return trans or orig
+    return trans or orig
+
+
+def render_srt(project: SubtitleProject, variant: ExportVariant = "translated") -> str:
+    lines: list[str] = []
+    for idx, seg in enumerate(project.segments, start=1):
+        txt = _segment_text_for_variant(seg, variant)
+        if not txt:
+            continue
+        lines.append(str(idx))
+        lines.append(f"{format_srt_time(seg.start)} --> {format_srt_time(seg.end)}")
+        lines.append(txt)
+        lines.append("")
+    return "\n".join(lines).strip() + "\n" if lines else ""
+
+
+def render_vtt(project: SubtitleProject, variant: ExportVariant = "translated") -> str:
+    lines: list[str] = ["WEBVTT", ""]
+    for idx, seg in enumerate(project.segments, start=1):
+        txt = _segment_text_for_variant(seg, variant)
+        if not txt:
+            continue
+        lines.append(str(idx))
+        lines.append(f"{format_vtt_time(seg.start)} --> {format_vtt_time(seg.end)}")
+        lines.append(txt)
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _ass_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", "\\N")
+
+
+def render_ass(
+    project: SubtitleProject,
+    variant: ExportVariant = "translated",
+    font_name: str | None = None,
+    font_size: int | None = None,
+    margin_v: int | None = None,
+    opaque_box: bool = False,
+) -> str:
+    """Render styled ASS subtitles tuned for Thai diacritics on both 16:9 and 9:16 videos."""
+    width = max(320, int(project.width or 1280))
+    height = max(240, int(project.height or 720))
+    chosen_font = font_name or pick_default_thai_font()
+
+    # Scale cleanly relative to shorter side so vertical 9:16 & landscape 16:9 look balanced
+    short_side = min(width, height)
+    primary_size = font_size or max(24, int(round(short_side * 0.062)))
+    secondary_size = max(18, int(round(primary_size * 0.68)))
+    v_margin = margin_v if margin_v is not None else max(24, int(round(height * 0.065)))
+    outline = max(2, int(round(primary_size * 0.07)))
+    shadow = max(1, int(round(primary_size * 0.03)))
+
+    if opaque_box:
+        border_style = 3
+        outline_colour = "&H20141210"
+        back_colour = "&H20141210"
+        primary_outline = max(8, int(round(primary_size * 0.22)))
+        secondary_outline = max(6, int(round(secondary_size * 0.20)))
+        eff_shadow = 0
+    else:
+        border_style = 1
+        outline_colour = "&H00121418"
+        back_colour = "&H80000000"
+        primary_outline = outline
+        secondary_outline = max(1, outline - 1)
+        eff_shadow = shadow
+
+    header = f"""[Script Info]
+Title: {project.video_filename}
+ScriptType: v4.00+
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+PlayResX: {width}
+PlayResY: {height}
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,{chosen_font},{primary_size},&H00FFFFFF,&H0000FFFF,{outline_colour},{back_colour},1,0,0,0,100,100,0,0,{border_style},{primary_outline},{eff_shadow},2,36,36,{v_margin},1
+Style: BilingualOrig,{chosen_font},{secondary_size},&H00CBD5E1,&H0000FFFF,{outline_colour},{back_colour},0,0,0,0,100,100,0,0,{border_style},{secondary_outline},{eff_shadow},2,36,36,{v_margin},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    events: list[str] = []
+    for seg in project.segments:
+        s_time = format_ass_time(seg.start)
+        e_time = format_ass_time(seg.end)
+        orig = (seg.text or "").strip()
+        trans = (seg.translated_text or "").strip()
+
+        if variant == "bilingual" and trans and orig and trans != orig:
+            # Show Thai prominently above the smaller original subtitle line
+            payload = (
+                f"{_ass_escape(trans)}\\N"
+                f"{{\\rBilingualOrig}}{_ass_escape(orig)}"
+            )
+        else:
+            body = _segment_text_for_variant(seg, variant)
+            if not body:
+                continue
+            payload = _ass_escape(body)
+        events.append(f"Dialogue: 0,{s_time},{e_time},Default,,0,0,0,,{payload}")
+
+    return header + "\n".join(events) + "\n"
+
+
+def render_json(project: SubtitleProject) -> str:
+    return json.dumps(project.model_dump(), ensure_ascii=False, indent=2)
+
+
+def export_srt(project: SubtitleProject, path: str | Path, variant: ExportVariant = "translated") -> Path:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(render_srt(project, variant), encoding="utf-8")
+    return p
+
+
+def export_vtt(project: SubtitleProject, path: str | Path, variant: ExportVariant = "translated") -> Path:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(render_vtt(project, variant), encoding="utf-8")
+    return p
+
+
+def export_ass(
+    project: SubtitleProject,
+    path: str | Path,
+    variant: ExportVariant = "translated",
+    font_name: str | None = None,
+    opaque_box: bool = False,
+) -> Path:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(
+        render_ass(project, variant=variant, font_name=font_name, opaque_box=opaque_box),
+        encoding="utf-8",
+    )
+    return p
+
+
+def export_json(project: SubtitleProject, path: str | Path) -> Path:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(render_json(project), encoding="utf-8")
+    return p
+
+
+def burn_subtitles_to_video(
+    video_path: str | Path,
+    project: SubtitleProject,
+    output_mp4_path: str | Path,
+    variant: ExportVariant = "translated",
+    font_name: str | None = None,
+    opaque_box: bool = False,
+) -> Path:
+    """Burn styled ASS Thai/bilingual subtitles into an H.264 MP4 using FFmpeg libass."""
+    src = Path(video_path).resolve()
+    dst = Path(output_mp4_path).resolve()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="subtrans_burn_") as tmpdir:
+        tmp = Path(tmpdir)
+        ass_file = tmp / "sub.ass"
+        ass_file.write_text(
+            render_ass(project, variant=variant, font_name=font_name, opaque_box=opaque_box),
+            encoding="utf-8",
+        )
+
+        # Run inside tmpdir with bare filename "sub.ass" to avoid FFmpeg filter path-escaping issues
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(src),
+            "-vf",
+            "ass=sub.ass",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(tmp / "out.mp4"),
+        ]
+        proc = subprocess.run(cmd, cwd=str(tmp), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if proc.returncode != 0:
+            # Retry re-encoding audio to AAC in case container audio codec isn't MP4-compatible
+            cmd_retry = [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(src),
+                "-vf",
+                "ass=sub.ass",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "22",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
+                str(tmp / "out.mp4"),
+            ]
+            proc = subprocess.run(
+                cmd_retry, cwd=str(tmp), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"FFmpeg hardsub burn failed: {proc.stderr[-600:]}")
+
+        out_tmp = tmp / "out.mp4"
+        if not out_tmp.exists() or out_tmp.stat().st_size == 0:
+            raise RuntimeError("FFmpeg produced an empty burned video file.")
+        shutil.move(str(out_tmp), str(dst))
+
+    return dst

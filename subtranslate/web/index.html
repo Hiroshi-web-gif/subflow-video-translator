@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SubFlow Studio — จับ Time Stamp และแปลซับวิดีโอเป็นภาษาไทย</title>
+  <meta name="description" content="สตูดิโอจับข้อความและ Time Stamp จากวิดีโอทั้งเสียงพูดและซับฝังบนภาพ พร้อมแปลทุกภาษาเป็นภาษาไทยแบบออฟไลน์ไม่จำกัดโควต้า" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f5a623' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='4' width='20' height='16' rx='3' fill='%23171b22'/%3E%3Cline x1='6' y1='14' x2='14' y2='14'/%3E%3Cline x1='6' y1='17' x2='18' y2='17'/%3E%3Cline x1='17' y1='8' x2='17' y2='12'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="4" width="20" height="16" rx="3"></rect>
+            <line x1="6" y1="14" x2="14" y2="14"></line>
+            <line x1="6" y1="17" x2="18" y2="17"></line>
+            <line x1="17" y1="8" x2="17" y2="12"></line>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>SubFlow Studio</h1>
+          <span class="brand-sub">จับ Time Stamp แม่นยำ · แปลซับทุกภาษาเป็นไทย · ฟรีออฟไลน์</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="project-meta" id="projectMeta" hidden>
+          <span id="metaFilename" class="meta-name">—</span>
+          <span id="metaDetails" class="meta-info mono">—</span>
+        </div>
+        <label class="btn btn-secondary" for="videoFileInput" id="uploadTriggerBtn">
+          <span>อัปโหลดวิดีโอ</span>
+        </label>
+        <input type="file" id="videoFileInput" accept="video/*" hidden />
+        <button class="btn btn-ghost" id="demoBtn" type="button">
+          ลองวิดีโอตัวอย่าง
+        </button>
+        <button class="btn btn-primary" id="exportToggleBtn" type="button" disabled>
+          ส่งออกซับ / วิดีโอ
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Left Column: Video Stage + Timeline + Editor Table -->
+      <section class="stage-column">
+        <!-- Empty Upload State -->
+        <div class="empty-stage" id="emptyStage">
+          <div class="dropzone" id="dropzone">
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </div>
+            <h2>ลากไฟล์วิดีโอมาวางที่นี่ หรือเลือกไฟล์จากเครื่อง</h2>
+            <p>รองรับ .mp4, .mkv, .mov, .webm ทั้งคลิปแนวตั้งและแนวนอน · ประมวลผลในเครื่อง 100% ไม่ติดโควต้า</p>
+            <div class="empty-actions">
+              <label class="btn btn-primary btn-lg" for="videoFileInput">เลือกไฟล์วิดีโอ</label>
+              <button class="btn btn-secondary btn-lg" id="demoBtnHero" type="button">
+                สร้างวิดีโอตัวอย่างทดสอบ (พูด + ซับฝังภาพ)
+              </button>
+            </div>
+            <div class="url-import-row">
+              <input type="url" id="videoUrlInput" placeholder="หรือวางลิงก์วิดีโอ .mp4 / ลิงก์ Google Drive สาธารณะ..." aria-label="ลิงก์วิดีโอหรือ Google Drive" />
+              <button class="btn btn-secondary" id="importUrlBtn" type="button">ดึงวิดีโอจากลิงก์</button>
+            </div>
+            <div class="upload-progress-wrap" id="uploadProgressWrap" hidden>
+              <div class="progress-head">
+                <span id="uploadProgressLabel">กำลังอัปโหลดวิดีโอ...</span>
+                <span id="uploadProgressPct" class="mono">0%</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="uploadProgressFill"></div>
+              </div>
+            </div>
+          </div>
+          <div class="recent-projects" id="recentProjects" hidden>
+            <h3>โปรเจคล่าสุด</h3>
+            <div class="recent-list" id="recentList"></div>
+          </div>
+        </div>
+
+        <!-- Active Editor Stage -->
+        <div class="active-stage" id="activeStage" hidden>
+          <div class="video-frame-wrap">
+            <div class="video-viewport" id="videoViewport">
+              <video id="videoPlayer" playsinline preload="metadata"></video>
+
+              <!-- Interactive Hardsub OCR ROI Box -->
+              <div class="roi-overlay" id="roiOverlay" hidden>
+                <div class="roi-box" id="roiBox">
+                  <span class="roi-label mono" id="roiLabel">ROI OCR</span>
+                  <div class="roi-handle handle-nw" data-handle="nw"></div>
+                  <div class="roi-handle handle-ne" data-handle="ne"></div>
+                  <div class="roi-handle handle-sw" data-handle="sw"></div>
+                  <div class="roi-handle handle-se" data-handle="se"></div>
+                </div>
+              </div>
+
+              <!-- Live Synchronized Subtitle Preview -->
+              <div class="live-sub-overlay" id="liveSubOverlay" aria-live="off">
+                <div class="live-sub-text" id="liveSubPrimary"></div>
+                <div class="live-sub-orig" id="liveSubSecondary"></div>
+              </div>
+            </div>
+
+            <!-- Transport Controls -->
+            <div class="transport-bar">
+              <button class="icon-btn" id="playPauseBtn" type="button" title="เล่น / หยุด (Space)">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" id="playIcon">
+                  <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                </svg>
+              </button>
+              <button class="icon-btn" id="stepBackBtn" type="button" title="ถอยหลัง 0.5 วินาที">-0.5s</button>
+              <span class="time-readout mono" id="currentTimeReadout">00:00.000</span>
+              <span class="time-sep">/</span>
+              <span class="time-readout mono muted" id="totalTimeReadout">00:00.000</span>
+              <button class="icon-btn" id="stepFwdBtn" type="button" title="เดินหน้า 0.5 วินาที">+0.5s</button>
+
+              <div class="transport-spacer"></div>
+
+              <label class="toggle-chip" for="previewModeSelect">
+                <span>แสดงพรีวิว</span>
+                <select id="previewModeSelect" aria-label="โหมดแสดงพรีวิวซับ">
+                  <option value="translated">ไทย</option>
+                  <option value="bilingual" selected>สองภาษา</option>
+                  <option value="original">ต้นฉบับ</option>
+                  <option value="off">ซ่อน</option>
+                </select>
+              </label>
+
+              <button class="btn btn-sm btn-ghost" id="toggleRoiBtn" type="button">
+                กรอบ OCR
+              </button>
+            </div>
+
+            <!-- Mini Visual Subtitle Timeline -->
+            <div class="timeline-track" id="timelineTrack" title="คลิกเพื่อเลื่อนเวลาวิดีโอ">
+              <div class="timeline-segments" id="timelineSegments"></div>
+              <div class="timeline-playhead" id="timelinePlayhead"></div>
+            </div>
+          </div>
+
+          <!-- Precision Subtitle Editor Table -->
+          <div class="editor-panel">
+            <div class="editor-toolbar">
+              <div class="toolbar-left">
+                <h2>รายการซับไตเติล</h2>
+                <span class="count-tag mono" id="segmentCount">0 บรรทัด</span>
+                <span class="lang-tag mono" id="detectedLangTag" hidden>—</span>
+              </div>
+              <div class="toolbar-right">
+                <div class="shift-group">
+                  <input type="number" id="shiftMsInput" value="0" step="50" class="mono shift-input" aria-label="เลื่อนเวลาทั้งหมดหน่วยมิลลิวินาที" />
+                  <button class="btn btn-sm btn-ghost" id="applyShiftBtn" type="button" title="เลื่อนเวลาทั้งหมด (ms)">
+                    เลื่อน ms
+                  </button>
+                </div>
+                <button class="btn btn-sm btn-ghost" id="addSegmentBtn" type="button">+ เพิ่มซับ</button>
+                <button class="btn btn-sm btn-ghost" id="retranslateAllBtn" type="button" disabled>แปลใหม่ทั้งหมด</button>
+                <button class="btn btn-sm btn-secondary" id="saveSegmentsBtn" type="button" disabled>บันทึกการแก้ไข</button>
+              </div>
+            </div>
+
+            <div class="subtitle-list" id="subtitleList">
+              <div class="empty-list" id="emptySubList">
+                ยังไม่มีข้อมูลซับไตเติล — เลือกโหมดและกด <strong>“เริ่มจับเวลาและแปลเป็นไทย”</strong> ทางขวา
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Controls & Export Drawer -->
+      <aside class="control-column">
+        <div class="control-card">
+          <h3>ตั้งค่าการจับข้อความ &amp; แปลภาษา</h3>
+
+          <div class="field">
+            <label>โหมดจับ Time Stamp</label>
+            <div class="segmented" id="modeSegmented" role="radiogroup" aria-label="โหมดจับข้อความ">
+              <button type="button" data-mode="speech" class="seg-btn">เสียงพูด</button>
+              <button type="button" data-mode="ocr" class="seg-btn">ซับฝังภาพ</button>
+              <button type="button" data-mode="hybrid" class="seg-btn active">ผสานทั้งคู่</button>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="sourceLangSelect">ภาษาต้นฉบับ</label>
+              <select id="sourceLangSelect"></select>
+            </div>
+            <div class="field">
+              <label for="targetLangSelect">แปลเป็นภาษา</label>
+              <select id="targetLangSelect"></select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="whisperModelSelect">ความแม่นยำถอดเสียง (ฟรีออฟไลน์)</label>
+            <select id="whisperModelSelect">
+              <option value="tiny">Tiny — เร็วที่สุด (ทดสอบไว)</option>
+              <option value="base" selected>Base — สมดุล แนะนำสำหรับเครื่องทั่วไป</option>
+              <option value="small">Small — แม่นยำสูงขึ้น (ใช้เวลาเพิ่ม)</option>
+              <option value="medium">Medium — คุณภาพสูงสุด (ใช้ RAM/CPU สูง)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="translatorSelect">โมเดลแปลภาษา (ไม่จำกัดโควต้า)</label>
+            <select id="translatorSelect">
+              <option value="nllb-600m">NLLB-200 600M (แนะนำ · ฟรีออฟไลน์)</option>
+              <option value="nllb-1.3b">NLLB-200 1.3B (ละเอียดขึ้น · ใช้เวลาเพิ่ม)</option>
+              <option value="ollama">Ollama Local LLM (บนเครื่องผู้ใช้)</option>
+              <option value="none">ไม่แปล (จับข้อความ + เวลาอย่างเดียว)</option>
+            </select>
+          </div>
+
+          <div class="field" id="ollamaConfigField" hidden>
+            <label for="ollamaModelInput">ชื่อโมเดลใน Ollama</label>
+            <input type="text" id="ollamaModelInput" value="qwen2.5:7b" placeholder="เช่น qwen2.5:7b, typhoon2" />
+          </div>
+
+          <div class="field" id="ocrSettingsField">
+            <div class="label-row">
+              <label>พื้นที่สแกนซับฝังภาพ (ROI)</label>
+              <span class="mono roi-summary" id="roiCoordsText">0.04, 0.72 – 0.96, 0.98</span>
+            </div>
+            <div class="preset-row">
+              <button type="button" class="chip-btn" data-roi="0.04,0.72,0.96,0.98">16:9 ซับล่าง</button>
+              <button type="button" class="chip-btn" data-roi="0.05,0.62,0.95,0.90">9:16 คลิปสั้น</button>
+              <button type="button" class="chip-btn" data-roi="0.03,0.03,0.97,0.22">ซับด้านบน</button>
+            </div>
+            <div class="field-row mt-sm">
+              <div class="field">
+                <label for="ocrFpsInput">ความถี่สแกน (FPS)</label>
+                <input type="number" id="ocrFpsInput" min="2" max="24" step="1" value="10" class="mono" />
+              </div>
+              <div class="field">
+                <label for="ocrEngineSelect">ตัวอ่านตัวอักษร</label>
+                <select id="ocrEngineSelect">
+                  <option value="auto" selected>อัตโนมัติ</option>
+                  <option value="rapidocr">จีน / อังกฤษ (เร็ว)</option>
+                  <option value="tesseract">หลายภาษา / ญี่ปุ่น / เกาหลี</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="glossaryInput">พจนานุกรมคำเฉพาะ (ไม่บังคับ · 1 คู่ต่อบรรทัด)</label>
+            <textarea id="glossaryInput" rows="3" placeholder="SubFlow => ซับโฟลว์&#10;Tokyo => โตเกียว"></textarea>
+          </div>
+
+          <button class="btn btn-primary btn-block btn-lg" id="processBtn" type="button" disabled>
+            เริ่มจับเวลาและแปลเป็นไทย
+          </button>
+
+          <!-- Progress Status -->
+          <div class="progress-box" id="progressBox" hidden>
+            <div class="progress-head">
+              <span id="progressStage">กำลังเตรียมงาน</span>
+              <span id="progressPct" class="mono">0%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="progressFill"></div>
+            </div>
+            <p class="progress-msg" id="progressMsg">—</p>
+          </div>
+
+          <div class="alert-box error" id="errorBox" hidden role="alert"></div>
+        </div>
+
+        <!-- Export Card -->
+        <div class="control-card" id="exportCard">
+          <h3>ส่งออกไฟล์ซับและวิดีโอ</h3>
+          <div class="field">
+            <label for="exportVariantSelect">รูปแบบข้อความที่ส่งออก</label>
+            <select id="exportVariantSelect">
+              <option value="translated" selected>ภาษาไทยอย่างเดียว</option>
+              <option value="bilingual">สองภาษา (ไทย + ต้นฉบับ)</option>
+              <option value="original">ข้อความต้นฉบับ</option>
+            </select>
+          </div>
+
+          <label class="checkbox-row" for="opaqueBoxCheck">
+            <input type="checkbox" id="opaqueBoxCheck" />
+            <span>พื้นหลังทึบปิดทับซับเดิมบนภาพ</span>
+          </label>
+
+          <div class="export-grid">
+            <button class="btn btn-secondary export-btn" data-format="srt" type="button" disabled>.SRT</button>
+            <button class="btn btn-secondary export-btn" data-format="vtt" type="button" disabled>.VTT</button>
+            <button class="btn btn-secondary export-btn" data-format="ass" type="button" disabled>.ASS</button>
+            <button class="btn btn-secondary export-btn" data-format="json" type="button" disabled>.JSON</button>
+          </div>
+
+          <button class="btn btn-emerald btn-block mt-sm" id="burnVideoBtn" type="button" disabled>
+            ฝังซับภาษาไทยลงวิดีโอ (.MP4)
+          </button>
+
+          <a class="btn btn-primary btn-block mt-sm" id="downloadBurnedLink" href="#" download hidden>
+            ดาวน์โหลดวิดีโอที่ฝังซับแล้ว (.MP4)
+          </a>
+
+          <p class="hint-text">
+            รองรับฟอนต์ภาษาไทยพร้อมสระและวรรณยุกต์คมชัด (ฟอนต์เริ่มต้น: <span id="defaultFontName" class="mono">—</span>)
+          </p>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

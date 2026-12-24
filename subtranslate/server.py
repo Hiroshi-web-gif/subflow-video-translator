@@ -1,0 +1,526 @@
+"""FastAPI server for the interactive SubFlow Video Subtitle Translation Studio."""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .exporter import (
+    burn_subtitles_to_video,
+    detect_thai_fonts,
+    pick_default_thai_font,
+    render_ass,
+    render_json,
+    render_srt,
+    render_vtt,
+)
+from .ingest import auto_roi_for_aspect, download_video_from_url
+from .languages import SUPPORTED_LANGUAGES
+from .models import (
+    ExportVariant,
+    JobStatus,
+    ProcessOptions,
+    SubtitleProject,
+    SubtitleSegment,
+)
+from .pipeline import extract_and_translate, probe_video
+from .segmenter import ensure_non_overlapping, shift_segments
+from .speech_extractor import detect_ct2_device
+from .translator import NLLB_REPOS, SubtitleTranslator, check_ollama_available
+
+logger = logging.getLogger(__name__)
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT_DIR / "data"
+UPLOADS_DIR = DATA_DIR / "uploads"
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="SubFlow — Offline Video Subtitle Studio", version="1.0.0")
+
+# Thread pool for CPU-intensive extraction/translation/FFmpeg jobs
+_EXECUTOR = ThreadPoolExecutor(max_workers=2)
+_STATE_LOCK = threading.Lock()
+_PROJECTS: dict[str, SubtitleProject] = {}
+_JOBS: dict[str, JobStatus] = {}
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _project_dir(project_id: str) -> Path:
+    return UPLOADS_DIR / project_id
+
+
+def _project_json_path(project_id: str) -> Path:
+    return _project_dir(project_id) / "project.json"
+
+
+def _save_project(project: SubtitleProject) -> None:
+    pdir = _project_dir(project.project_id)
+    pdir.mkdir(parents=True, exist_ok=True)
+    _project_json_path(project.project_id).write_text(
+        json.dumps(project.model_dump(), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    with _STATE_LOCK:
+        _PROJECTS[project.project_id] = project
+
+
+def _load_project(project_id: str) -> SubtitleProject:
+    with _STATE_LOCK:
+        if project_id in _PROJECTS:
+            return _PROJECTS[project_id]
+    pjson = _project_json_path(project_id)
+    if not pjson.exists():
+        raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
+    data = json.loads(pjson.read_text(encoding="utf-8"))
+    proj = SubtitleProject.model_validate(data)
+    with _STATE_LOCK:
+        _PROJECTS[project_id] = proj
+    return proj
+
+
+def _set_job(project_id: str, status: JobStatus) -> None:
+    with _STATE_LOCK:
+        _JOBS[project_id] = status
+
+
+def _get_job(project_id: str) -> JobStatus:
+    with _STATE_LOCK:
+        return _JOBS.get(project_id, JobStatus())
+
+
+class SaveSegmentsRequest(BaseModel):
+    segments: list[SubtitleSegment]
+    auto_sort: bool = True
+    shift_ms: float | None = None
+
+
+class RetranslateRequest(BaseModel):
+    segment_id: int | None = None
+    source_lang: str | None = None
+    target_lang: str = "th"
+    translator_engine: Literal["nllb-600m", "nllb-1.3b", "ollama", "none"] = "nllb-600m"
+    ollama_model: str = "qwen2.5:7b"
+    ollama_url: str = "http://localhost:11434"
+    glossary: dict[str, str] = Field(default_factory=dict)
+
+
+class BurnRequest(BaseModel):
+    variant: ExportVariant = "translated"
+    font_name: str | None = None
+    opaque_box: bool = False
+
+
+class ImportUrlRequest(BaseModel):
+    url: str
+
+
+@app.get("/api/health")
+def api_health() -> dict[str, object]:
+    return {"status": "ok", "version": "1.0.0"}
+
+
+@app.get("/api/capabilities")
+def api_capabilities() -> dict[str, object]:
+    ollama = check_ollama_available()
+    fonts = detect_thai_fonts()
+    device, compute_type = detect_ct2_device()
+    return {
+        "languages": SUPPORTED_LANGUAGES,
+        "whisper_models": ["tiny", "base", "small", "medium"],
+        "translators": [
+            {
+                "id": "nllb-600m",
+                "label": "NLLB-200 600M (แนะนำ · ฟรีออฟไลน์ เร็ว)",
+                "available": True,
+                "repo": NLLB_REPOS["nllb-600m"],
+            },
+            {
+                "id": "nllb-1.3b",
+                "label": "NLLB-200 1.3B (แม่นยำขึ้น · ใช้ RAM/เวลาเพิ่ม)",
+                "available": True,
+                "repo": NLLB_REPOS["nllb-1.3b"],
+            },
+            {
+                "id": "ollama",
+                "label": "Ollama Local LLM (เชื่อมต่อเครื่องของคุณ)",
+                "available": bool(ollama["available"]),
+                "models": ollama["models"],
+            },
+            {
+                "id": "none",
+                "label": "ไม่แปล (เก็บข้อความต้นฉบับและ Time Stamp)",
+                "available": True,
+            },
+        ],
+        "ollama": ollama,
+        "device_info": {"device": device, "compute_type": compute_type},
+        "thai_fonts": fonts[:12],
+        "default_thai_font": pick_default_thai_font(),
+    }
+
+
+@app.get("/api/projects")
+def api_list_projects() -> list[dict[str, object]]:
+    items: list[dict[str, object]] = []
+    for pjson in sorted(UPLOADS_DIR.glob("*/project.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            proj = SubtitleProject.model_validate_json(pjson.read_text(encoding="utf-8"))
+            items.append(
+                {
+                    "project_id": proj.project_id,
+                    "video_filename": proj.video_filename,
+                    "duration": proj.duration,
+                    "detected_lang": proj.detected_lang,
+                    "segment_count": len(proj.segments),
+                    "mode": proj.mode,
+                    "updated_at": proj.updated_at,
+                }
+            )
+        except Exception:
+            continue
+    return items[:25]
+
+
+def _build_project_from_file(project_id: str, vpath: Path, filename: str) -> SubtitleProject:
+    meta = probe_video(vpath)
+    width = int(meta["width"])
+    height = int(meta["height"])
+    now = _now_iso()
+    auto_roi = auto_roi_for_aspect(width, height)
+    project = SubtitleProject(
+        project_id=project_id,
+        video_filename=filename,
+        video_path=str(vpath),
+        duration=float(meta["duration"]),
+        width=width,
+        height=height,
+        fps=float(meta["fps"]),
+        has_audio=bool(meta["has_audio"]),
+        target_lang="th",
+        mode="hybrid",
+        options=ProcessOptions(roi=auto_roi),
+        created_at=now,
+        updated_at=now,
+    )
+    _save_project(project)
+    _set_job(project_id, JobStatus(state="idle", message="พร้อมเริ่มจับเวลาและแปลซับ"))
+    return project
+
+
+@app.post("/api/upload")
+async def api_upload(file: UploadFile = File(...)) -> SubtitleProject:
+    filename = Path(file.filename or "video.mp4").name
+    suffix = Path(filename).suffix.lower() or ".mp4"
+    project_id = uuid.uuid4().hex[:10]
+    pdir = _project_dir(project_id)
+    pdir.mkdir(parents=True, exist_ok=True)
+    vpath = pdir / f"source{suffix}"
+
+    with vpath.open("wb") as out:
+        shutil.copyfileobj(file.file, out)
+
+    return _build_project_from_file(project_id, vpath, filename)
+
+
+@app.post("/api/import-url")
+def api_import_url(body: ImportUrlRequest) -> SubtitleProject:
+    url = (body.url or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="กรุณาระบุลิงก์วิดีโอ")
+    project_id = uuid.uuid4().hex[:10]
+    pdir = _project_dir(project_id)
+    try:
+        vpath, filename = download_video_from_url(url, pdir)
+    except ValueError as exc:
+        shutil.rmtree(pdir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        shutil.rmtree(pdir, ignore_errors=True)
+        raise HTTPException(status_code=502, detail=f"ไม่สามารถดาวน์โหลดวิดีโอจากลิงก์ได้: {exc}") from exc
+    return _build_project_from_file(project_id, vpath, filename)
+
+
+@app.post("/api/demo")
+def api_create_demo() -> SubtitleProject:
+    """Create or reuse a realistic multilingual demo video (English speech + Chinese hardsub)."""
+    import importlib.util
+
+    demo_script = ROOT_DIR / "scripts" / "generate_demo_video.py"
+    demo_cache = DATA_DIR / "demo" / "demo_multilingual.mp4"
+    if not demo_cache.exists() or demo_cache.stat().st_size < 10_000:
+        spec = importlib.util.spec_from_file_location("generate_demo_video", str(demo_script))
+        if spec is None or spec.loader is None:
+            raise HTTPException(status_code=500, detail="Demo generator script missing")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.generate_demo_video(demo_cache, DATA_DIR / "demo" / "ground_truth.json")
+
+    project_id = uuid.uuid4().hex[:10]
+    pdir = _project_dir(project_id)
+    pdir.mkdir(parents=True, exist_ok=True)
+    vpath = pdir / "source.mp4"
+    shutil.copy2(demo_cache, vpath)
+
+    meta = probe_video(vpath)
+    now = _now_iso()
+    project = SubtitleProject(
+        project_id=project_id,
+        video_filename="demo_multilingual.mp4",
+        video_path=str(vpath),
+        duration=float(meta["duration"]),
+        width=int(meta["width"]),
+        height=int(meta["height"]),
+        fps=float(meta["fps"]),
+        has_audio=bool(meta["has_audio"]),
+        target_lang="th",
+        mode="hybrid",
+        options=ProcessOptions(mode="hybrid", ocr_fps=10.0),
+        created_at=now,
+        updated_at=now,
+    )
+    _save_project(project)
+    _set_job(project_id, JobStatus(state="idle", message="โหลดวิดีโอตัวอย่างเรียบร้อย กดเริ่มประมวลผลได้ทันที"))
+    return project
+
+
+@app.get("/api/projects/{project_id}")
+def api_get_project(project_id: str) -> SubtitleProject:
+    return _load_project(project_id)
+
+
+@app.get("/api/projects/{project_id}/video")
+def api_get_video(project_id: str) -> FileResponse:
+    proj = _load_project(project_id)
+    vpath = Path(proj.video_path)
+    if not vpath.exists():
+        raise HTTPException(status_code=404, detail="Video file missing")
+    return FileResponse(path=str(vpath), filename=proj.video_filename)
+
+
+@app.get("/api/projects/{project_id}/status")
+def api_get_status(project_id: str) -> JobStatus:
+    _load_project(project_id)
+    return _get_job(project_id)
+
+
+@app.post("/api/projects/{project_id}/process")
+def api_process_project(project_id: str, options: ProcessOptions) -> JobStatus:
+    project = _load_project(project_id)
+    status = JobStatus(state="queued", stage="queue", progress=1.0, message="กำลังเข้าคิวประมวลผล...")
+    _set_job(project_id, status)
+
+    def _run() -> None:
+        try:
+            _set_job(project_id, JobStatus(state="running", stage="start", progress=2.0, message="เริ่มต้นทำงาน..."))
+
+            def _cb(stage: str, pct: float, msg: str) -> None:
+                _set_job(
+                    project_id,
+                    JobStatus(state="running", stage=stage, progress=pct, message=msg),
+                )
+
+            updated = extract_and_translate(project, options, progress_cb=_cb)
+            _save_project(updated)
+            _set_job(
+                project_id,
+                JobStatus(
+                    state="completed",
+                    stage="done",
+                    progress=100.0,
+                    message=f"สำเร็จ! จับได้ {len(updated.segments)} ช่วงเวลาและแปลเรียบร้อย",
+                ),
+            )
+        except Exception as exc:
+            logger.exception("Processing failed for project %s", project_id)
+            _set_job(
+                project_id,
+                JobStatus(
+                    state="error",
+                    stage="error",
+                    progress=0.0,
+                    message="เกิดข้อผิดพลาดระหว่างประมวลผล",
+                    error=str(exc),
+                ),
+            )
+
+    _EXECUTOR.submit(_run)
+    return status
+
+
+@app.put("/api/projects/{project_id}/segments")
+def api_save_segments(project_id: str, body: SaveSegmentsRequest) -> SubtitleProject:
+    project = _load_project(project_id)
+    segs = body.segments
+    if body.shift_ms is not None and body.shift_ms != 0:
+        segs = shift_segments(segs, body.shift_ms)
+    if body.auto_sort:
+        segs = ensure_non_overlapping(segs, min_duration=0.10, gap=0.01)
+    else:
+        segs = [s.model_copy(update={"id": i + 1}) for i, s in enumerate(segs)]
+
+    updated = project.model_copy(update={"segments": segs, "updated_at": _now_iso()})
+    _save_project(updated)
+    return updated
+
+
+@app.post("/api/projects/{project_id}/retranslate")
+def api_retranslate(project_id: str, body: RetranslateRequest) -> SubtitleProject:
+    project = _load_project(project_id)
+    opts = project.options.model_copy(
+        update={
+            "source_lang": body.source_lang or project.options.source_lang,
+            "target_lang": body.target_lang,
+            "translator_engine": body.translator_engine,
+            "ollama_model": body.ollama_model,
+            "ollama_url": body.ollama_url,
+            "glossary": body.glossary or project.options.glossary,
+        }
+    )
+    translator = SubtitleTranslator()
+    if body.segment_id is not None:
+        new_segs: list[SubtitleSegment] = []
+        for seg in project.segments:
+            if seg.id == body.segment_id:
+                tr = translator.translate_segments([seg], opts, use_cache=False)[0]
+                new_segs.append(tr)
+            else:
+                new_segs.append(seg)
+    else:
+        new_segs = translator.translate_segments(project.segments, opts, use_cache=False)
+
+    updated = project.model_copy(
+        update={
+            "segments": new_segs,
+            "target_lang": opts.target_lang,
+            "options": opts,
+            "updated_at": _now_iso(),
+        }
+    )
+    _save_project(updated)
+    return updated
+
+
+@app.get("/api/projects/{project_id}/export")
+def api_export(
+    project_id: str,
+    format: Literal["srt", "vtt", "ass", "json"] = Query("srt"),
+    variant: ExportVariant = Query("translated"),
+) -> Response:
+    project = _load_project(project_id)
+    stem = Path(project.video_filename).stem
+    tag = f"bi_{project.target_lang}" if variant == "bilingual" else (
+        "orig" if variant == "original" else project.target_lang
+    )
+    if format == "srt":
+        content = render_srt(project, variant=variant)
+        media = "application/x-subrip; charset=utf-8"
+    elif format == "vtt":
+        content = render_vtt(project, variant=variant)
+        media = "text/vtt; charset=utf-8"
+    elif format == "ass":
+        content = render_ass(project, variant=variant)
+        media = "text/plain; charset=utf-8"
+    else:
+        content = render_json(project)
+        media = "application/json; charset=utf-8"
+
+    filename = f"{stem}.{tag}.{format}"
+    return Response(
+        content=content.encode("utf-8"),
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/projects/{project_id}/burn")
+def api_burn_video(project_id: str, body: BurnRequest) -> JobStatus:
+    project = _load_project(project_id)
+    if not project.segments:
+        raise HTTPException(status_code=400, detail="No subtitle segments to burn")
+
+    status = JobStatus(state="queued", stage="burn", progress=10.0, message="เตรียมฝังซับไตเติลลงวิดีโอ...")
+    _set_job(project_id, status)
+
+    def _run_burn() -> None:
+        try:
+            _set_job(
+                project_id,
+                JobStatus(state="running", stage="burn", progress=45.0, message="กำลังเรนเดอร์ซับภาษาไทยลงไฟล์ MP4..."),
+            )
+            out_mp4 = _project_dir(project_id) / f"burned_{body.variant}.mp4"
+            burn_subtitles_to_video(
+                project.video_path,
+                project,
+                out_mp4,
+                variant=body.variant,
+                font_name=body.font_name,
+                opaque_box=body.opaque_box,
+            )
+            updated = project.model_copy(update={"burned_video_path": str(out_mp4), "updated_at": _now_iso()})
+            _save_project(updated)
+            _set_job(
+                project_id,
+                JobStatus(
+                    state="completed",
+                    stage="burn_done",
+                    progress=100.0,
+                    message="ฝังซับไตเติลภาษาไทยลงวิดีโอเรียบร้อย พร้อมดาวน์โหลด!",
+                ),
+            )
+        except Exception as exc:
+            logger.exception("Hardsub burn failed for %s", project_id)
+            _set_job(
+                project_id,
+                JobStatus(
+                    state="error",
+                    stage="burn_error",
+                    progress=0.0,
+                    message="ฝังซับลงวิดีโอไม่สำเร็จ",
+                    error=str(exc),
+                ),
+            )
+
+    _EXECUTOR.submit(_run_burn)
+    return status
+
+
+@app.get("/api/projects/{project_id}/burned-video")
+def api_get_burned_video(project_id: str) -> FileResponse:
+    project = _load_project(project_id)
+    if not project.burned_video_path or not Path(project.burned_video_path).exists():
+        raise HTTPException(status_code=404, detail="Burned video not ready yet")
+    stem = Path(project.video_filename).stem
+    return FileResponse(
+        path=project.burned_video_path,
+        media_type="video/mp4",
+        filename=f"{stem}.th_subbed.mp4",
+    )
+
+
+if WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+
+@app.get("/", response_class=HTMLResponse)
+def index() -> HTMLResponse:
+    idx = WEB_DIR / "index.html"
+    if not idx.exists():
+        return HTMLResponse("<h1>SubFlow UI assets not found</h1>", status_code=404)
+    return HTMLResponse(idx.read_text(encoding="utf-8"))

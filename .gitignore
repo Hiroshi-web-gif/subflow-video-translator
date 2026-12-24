@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+data/uploads/
+data/outputs/
+data/demo/
+.pytest_cache/
+*.sqlite3
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.wav

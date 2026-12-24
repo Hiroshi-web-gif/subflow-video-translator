@@ -1,0 +1,79 @@
+# SubFlow Studio — จับ Time Stamp และแปลซับวิดีโอเป็นภาษาไทย (ฟรี 100% ไม่มีโควต้า)
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Hiroshi-web-gif/subflow-video-translator/blob/main/SubFlow_Colab_Mobile.ipynb)
+
+โปรเจคโอเพนซอร์สที่ทำงาน **ออฟไลน์ในเครื่อง 100%** ไม่ต้องใช้ API Key และไม่ติดโควต้า รองรับทั้งการ **ถอดเสียงพูด (Speech-to-Text)**, **จับซับที่ฝังอยู่บนภาพ (Hardsub OCR)** และ **ผสานทั้งคู่ (Hybrid)** พร้อมแปลทุกภาษา (อังกฤษ, จีน, ญี่ปุ่น, เกาหลี, เวียดนาม, รัสเซีย, ฝรั่งเศส, สเปน, อาหรับ ฯลฯ) เป็น **ภาษาไทย**
+
+## ใช้งานบนมือถือทันที (Google Colab + GPU T4 ฟรี)
+
+1. กดปุ่ม **Open In Colab** ด้านบน
+2. แนะนำเปิด **Runtime → Change runtime type → T4 GPU** (ระบบจะสลับเป็น `CUDA float16` ให้อัตโนมัติ เร็วขึ้น ~10 เท่า)
+3. กดรัน **ขั้นตอนที่ 1** (ติดตั้งและโหลดโมเดลฟรีครั้งเดียว)
+4. กดรัน **ขั้นตอนที่ 2** เลือกใส่ไฟล์วิดีโอจากคลังมือถือ ลิงก์วิดีโอ/Google Drive/YouTube หรือไฟล์ใน Google Drive ของคุณ → ได้ทั้ง `.SRT` และวิดีโอ `.MP4` ที่ฝังซับภาษาไทยดาวน์โหลดลงมือถือทันที
+5. หรือกดรัน **ขั้นตอนที่ 3** เพื่อเปิดหน้าเว็บ **SubFlow Studio** เต็มรูปแบบผ่านลิงก์ `https://*.trycloudflare.com` บนมือถือ
+
+## สถาปัตยกรรมโมเดลฟรี (ไม่มี PyTorch หนักเครื่อง)
+
+| หน้าที่ | โมเดล / เครื่องมือ | จุดเด่น |
+| :--- | :--- | :--- |
+| ถอดเสียงพูด + Time Stamp คำต่อคำ | **Faster-Whisper** (`CTranslate2`) + Silero VAD | สลับ `CUDA float16` / `CPU int8` อัตโนมัติ ไม่วนซ้ำช่วงเงียบหรือเพลง |
+| จับซับฝังภาพ (Hardsub OCR) | **RapidOCR (PP-OCRv4 ONNX)** + **Tesseract 5.3 LSTM** | ปรับกรอบ ROI `9:16` / `16:9` อัตโนมัติ + **Binary-search ระดับเฟรม** |
+| แปลทุกภาษา → ภาษาไทย | **NLLB-200-distilled-600M (`ct2-int8`)** (`1.3B` / **Ollama**) | รองรับ 200+ ภาษา แคชคำแปลลง SQLite อัตโนมัติ + พจนานุกรมคำเฉพาะ |
+| ส่งออก & ฝังซับลงวิดีโอ | **FFmpeg `libass`** + ฟอนต์ไทย (`Noto Sans Thai` / `Waree`) | ส่งออก `.srt`, `.vtt`, `.ass`, `.json`, สองภาษา และโหมดกล่องพื้นหลังทึบปิดทับซับเดิม (`--opaque-box`) |
+
+## การติดตั้ง (บนเครื่องของคุณ)
+
+### 1. ติดตั้งเครื่องมือระบบ
+```bash
+sudo apt-get update && sudo apt-get install -y \
+  ffmpeg tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim \
+  tesseract-ocr-chi-tra tesseract-ocr-jpn tesseract-ocr-kor \
+  tesseract-ocr-tha tesseract-ocr-rus tesseract-ocr-fra \
+  tesseract-ocr-deu tesseract-ocr-spa tesseract-ocr-vie \
+  fonts-thai-tlwg fonts-noto-core fonts-noto-cjk
+```
+
+### 2. ติดตั้ง Python Dependencies
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install setuptools wheel
+pip install -r requirements.txt
+pip install --no-build-isolation -e .
+```
+
+### 3. ดาวน์โหลดโมเดลครั้งเดียว (ใช้แบบออฟไลน์ได้ตลอดไป)
+```bash
+subtranslate models --whisper small --translator nllb-600m
+```
+
+## วิธีใช้งาน CLI & Web UI
+
+### 1. เปิด Web UI Studio
+```bash
+subtranslate serve --host 0.0.0.0 --port 8080
+```
+- อัปโหลดไฟล์วิดีโอจากเครื่อง (มีแถบแสดงเปอร์เซ็นต์การอัปโหลดสด) หรือวางลิงก์ `.mp4` / ลิงก์ Google Drive สาธารณะ
+- ปรับกรอบสแกน **ROI** อัตโนมัติสำหรับคลิปแนวตั้ง `9:16` และแนวนอน `16:9` (หรือลากปรับเองบนหน้าจอวิดีโอ)
+- เลือกติ๊ก **“พื้นหลังทึบปิดทับซับเดิมบนภาพ”** เพื่อปิดทับซับภาษาต่างประเทศที่ฝังมาในคลิป
+
+### 2. ใช้งานผ่าน CLI (ไฟล์ / ลิงก์ URL / Inbox / โฟลเดอร์ Batch)
+```bash
+# จับทั้งเสียงพูด + ซับฝังภาพ และแปลเป็นไทย พร้อมกล่องพื้นหลังทึบปิดทับซับเดิม
+subtranslate process video.mp4 --mode hybrid --source-lang auto --target-lang th --opaque-box --burn-video
+
+# ใส่ลิงก์วิดีโอหรือ Google Drive สาธารณะโดยตรง
+subtranslate process "https://drive.google.com/file/d/FILE_ID/view" -o ./outputs --burn-video
+
+# ประมวลผลทั้งโฟลเดอร์ (Batch) เฉพาะซับฝังภาพและข้ามไฟล์ที่เสร็จแล้ว
+subtranslate process ./videos_folder -o ./outputs --mode ocr --source-lang zh \
+  --bilingual --formats srt,vtt,ass,json --skip-existing
+
+# ประมวลผลไฟล์วิดีโอที่อัปโหลดเข้าโฟลเดอร์ inbox อัตโนมัติ
+subtranslate inbox --inbox-dir /home/antigravity/upload -o ./data/outputs/inbox --burn-video
+```
+
+## การทดสอบอัตโนมัติ
+```bash
+.venv/bin/pytest -v
+```
