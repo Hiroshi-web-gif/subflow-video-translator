@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 _CUDA_INIT_LOCK = threading.Lock()
 _CUDA_LIBS_CHECKED = False
+_CUDA_BROKEN = False
 _DISCOVERED_CUDA_DIRS: list[str] = []
 
 
@@ -26,7 +27,12 @@ def ensure_cuda_runtime_paths() -> list[str]:
         _CUDA_LIBS_CHECKED = True
 
         search_roots: list[Path] = []
-        for p in list(sys.path) + site.getsitepackages():
+        raw_roots = list(sys.path) + site.getsitepackages()
+        try:
+            raw_roots.append(site.getusersitepackages())
+        except Exception:
+            pass
+        for p in raw_roots:
             if p:
                 hp = Path(p)
                 if hp.is_dir():
@@ -78,10 +84,24 @@ def ensure_cuda_runtime_paths() -> list[str]:
         return list(_DISCOVERED_CUDA_DIRS)
 
 
+def mark_cuda_unavailable(reason: str = "") -> None:
+    """Disable further CUDA attempts in this process after a lazy cuBLAS/cuDNN runtime failure."""
+    global _CUDA_BROKEN
+    with _CUDA_INIT_LOCK:
+        if not _CUDA_BROKEN:
+            _CUDA_BROKEN = True
+            logger.warning("Disabling CUDA for remaining CTranslate2 calls (%s); using CPU int8.", reason)
+
+
+def is_cuda_runtime_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("cuda", "cudnn", "cublas", "nvrtc", "curand", "cufft"))
+
+
 def detect_ct2_device() -> tuple[str, str]:
     """Return (device, compute_type) for CTranslate2, honoring SUBTRANSLATE_DEVICE override."""
     forced = os.environ.get("SUBTRANSLATE_DEVICE", "").strip().lower()
-    if forced == "cpu":
+    if forced == "cpu" or _CUDA_BROKEN:
         return "cpu", "int8"
 
     ensure_cuda_runtime_paths()

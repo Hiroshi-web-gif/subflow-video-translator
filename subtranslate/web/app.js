@@ -489,6 +489,32 @@
       if (refs.opaqueBoxCheck) {
         refs.opaqueBoxCheck.checked = Boolean(proj.options.opaque_box);
       }
+      if (proj.options.source_lang && refs.sourceLangSelect.options.length > 0) {
+        refs.sourceLangSelect.value = proj.options.source_lang;
+      }
+      if (proj.options.target_lang && refs.targetLangSelect.options.length > 0) {
+        refs.targetLangSelect.value = proj.options.target_lang;
+      }
+      if (proj.options.whisper_model) {
+        refs.whisperModelSelect.value = proj.options.whisper_model;
+      }
+      if (proj.options.translator_engine) {
+        refs.translatorSelect.value = proj.options.translator_engine;
+        refs.ollamaConfigField.hidden = proj.options.translator_engine !== "ollama";
+      }
+      if (proj.options.ollama_model) {
+        refs.ollamaModelInput.value = proj.options.ollama_model;
+      }
+      if (proj.options.ocr_fps) {
+        refs.ocrFpsInput.value = String(proj.options.ocr_fps);
+      }
+      if (proj.options.ocr_engine) {
+        refs.ocrEngineSelect.value = proj.options.ocr_engine;
+      }
+      if (proj.options.glossary && typeof proj.options.glossary === "object") {
+        const lines = Object.entries(proj.options.glossary).map(([k, v]) => `${k} => ${v}`);
+        refs.glossaryInput.value = lines.join("\n");
+      }
       setMode(proj.options.mode || proj.mode || "hybrid");
     }
 
@@ -1024,15 +1050,21 @@
     });
 
     document.querySelectorAll(".export-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         if (!state.project) return;
+        if (state.dirty) {
+          await saveSegments();
+        }
         const fmt = btn.dataset.format;
         const variant = refs.exportVariantSelect.value || "translated";
         const opaque = Boolean(refs.opaqueBoxCheck && refs.opaqueBoxCheck.checked);
         const url = `/api/projects/${state.project.project_id}/export?format=${fmt}&variant=${variant}&opaque_box=${opaque}`;
         const a = document.createElement("a");
         a.href = url;
+        a.style.display = "none";
+        document.body.appendChild(a);
         a.click();
+        a.remove();
       });
     });
 

@@ -146,10 +146,14 @@ def download_video_from_url(
 
     yt_dlp = shutil.which("yt-dlp")
     if yt_dlp and not _is_direct_video_url(clean_url):
-        out_tmpl = str(dest_dir / "source.%(ext)s")
+        import uuid
+
+        unique_stem = f"source_{uuid.uuid4().hex[:8]}"
+        out_tmpl = str(dest_dir / f"{unique_stem}.%(ext)s")
         cmd = [
             yt_dlp,
             "--no-playlist",
+            "--force-overwrites",
             "--max-filesize",
             f"{max(1, max_bytes // (1024 * 1024))}m",
             "-f",
@@ -162,9 +166,11 @@ def download_video_from_url(
         ]
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=300)
         if proc.returncode != 0:
+            for leftover in dest_dir.glob(f"{unique_stem}.*"):
+                leftover.unlink(missing_ok=True)
             raise RuntimeError(f"yt-dlp download failed: {proc.stderr[-500:]}")
         candidates = sorted(
-            f for f in dest_dir.iterdir() if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS
+            f for f in dest_dir.glob(f"{unique_stem}.*") if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS
         )
         if not candidates:
             raise RuntimeError("yt-dlp finished without saving a video file.")

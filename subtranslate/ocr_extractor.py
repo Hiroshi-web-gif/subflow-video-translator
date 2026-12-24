@@ -289,10 +289,11 @@ class HardsubOCRExtractor:
     ) -> np.ndarray | None:
         cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
         ok, frame = cap.read()
-        if not ok or frame is None:
+        if not ok or frame is None or frame.size == 0:
             return None
         px1, py1, px2, py2 = roi_pixels
-        return frame[py1:py2, px1:px2]
+        crop = frame[py1:py2, px1:px2]
+        return crop if crop.size > 0 else None
 
     def _bisect_change_frame(
         self,
@@ -359,6 +360,7 @@ class HardsubOCRExtractor:
 
             frame_idx = 0
             px1, py1, px2, py2 = roi_pixels
+            dims_synced = False
             ocr_calls = 0
 
             sampled_states: list[tuple[int, int, str, float, str]] = []
@@ -368,6 +370,13 @@ class HardsubOCRExtractor:
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     break
+                if not dims_synced and frame.ndim >= 2:
+                    fh, fw = frame.shape[:2]
+                    if fw > 0 and fh > 0 and (fw != width or fh != height):
+                        width, height = fw, fh
+                        roi_pixels = options.roi.to_pixels(width, height)
+                        px1, py1, px2, py2 = roi_pixels
+                    dims_synced = True
                 if frame_idx % step == 0:
                     roi = frame[py1:py2, px1:px2]
                     sig = _compute_signature(roi)

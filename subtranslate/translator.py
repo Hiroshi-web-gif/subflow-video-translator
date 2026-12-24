@@ -30,6 +30,7 @@ CACHE_DIR = Path.home() / ".cache" / "subtranslate"
 CACHE_DB = CACHE_DIR / "translations.sqlite3"
 
 _NLLB_LOCK = threading.Lock()
+_TOKENIZER_LOCK = threading.Lock()
 _NLLB_CACHE: dict[str, tuple[object, object, str]] = {}
 
 
@@ -130,7 +131,7 @@ class NLLB200CT2Translator:
             import ctranslate2
             from huggingface_hub import snapshot_download
             from transformers import AutoTokenizer
-            from .runtime import detect_ct2_device
+            from .runtime import detect_ct2_device, mark_cuda_unavailable
 
             logger.info("Resolving offline NLLB model '%s'...", self.repo_id)
             try:
@@ -155,7 +156,7 @@ class NLLB200CT2Translator:
                 translator = ctranslate2.Translator(model_dir, **tr_kwargs)
             except Exception as exc:
                 if device != "cpu":
-                    logger.warning("CUDA NLLB init failed (%s); falling back to CPU int8.", exc)
+                    mark_cuda_unavailable(str(exc))
                     translator = ctranslate2.Translator(
                         model_dir,
                         device="cpu",
@@ -172,6 +173,8 @@ class NLLB200CT2Translator:
                 tokenizer = AutoTokenizer.from_pretrained(model_dir)
 
             _NLLB_CACHE[cache_key] = (translator, tokenizer, model_dir)
+            if force_cpu:
+                _NLLB_CACHE[self.engine] = (translator, tokenizer, model_dir)
             return _NLLB_CACHE[cache_key]
 
     def preload(self) -> str:
@@ -190,17 +193,20 @@ class NLLB200CT2Translator:
         if src_flores == tgt_flores:
             return list(texts)
 
+        from .runtime import is_cuda_runtime_error, mark_cuda_unavailable
+
         translator, tokenizer, _ = self._load()
-        tokenizer.src_lang = src_flores
 
         results: list[str] = []
         for i in range(0, len(texts), batch_size):
             chunk = texts[i : i + batch_size]
             token_batches: list[list[str]] = []
-            for text in chunk:
-                encoded = tokenizer.encode(text, truncation=True, max_length=256)
-                tokens = tokenizer.convert_ids_to_tokens(encoded)
-                token_batches.append(tokens)
+            with _TOKENIZER_LOCK:
+                tokenizer.src_lang = src_flores
+                for text in chunk:
+                    encoded = tokenizer.encode(text, truncation=True, max_length=256)
+                    tokens = tokenizer.convert_ids_to_tokens(encoded)
+                    token_batches.append(tokens)
 
             batch_kwargs = dict(
                 target_prefix=[[tgt_flores]] * len(token_batches),
@@ -211,22 +217,22 @@ class NLLB200CT2Translator:
             )
             try:
                 outputs = translator.translate_batch(token_batches, **batch_kwargs)
-            except RuntimeError as exc:
-                if "cuda" in str(exc).lower() or "cublas" in str(exc).lower() or "cudnn" in str(exc).lower():
-                    logger.warning("CUDA NLLB runtime error (%s); retrying batch on CPU int8.", exc)
+            except Exception as exc:
+                if is_cuda_runtime_error(exc):
+                    mark_cuda_unavailable(str(exc))
                     translator, tokenizer, _ = self._load(force_cpu=True)
-                    tokenizer.src_lang = src_flores
                     outputs = translator.translate_batch(token_batches, **batch_kwargs)
                 else:
                     raise
 
-            for out in outputs:
-                hyp_tokens = out.hypotheses[0] if out.hypotheses else []
-                if hyp_tokens and hyp_tokens[0] == tgt_flores:
-                    hyp_tokens = hyp_tokens[1:]
-                ids = tokenizer.convert_tokens_to_ids(hyp_tokens)
-                decoded = tokenizer.decode(ids, skip_special_tokens=True).strip()
-                results.append(decoded)
+            with _TOKENIZER_LOCK:
+                for out in outputs:
+                    hyp_tokens = out.hypotheses[0] if out.hypotheses else []
+                    if hyp_tokens and hyp_tokens[0] == tgt_flores:
+                        hyp_tokens = hyp_tokens[1:]
+                    ids = tokenizer.convert_tokens_to_ids(hyp_tokens)
+                    decoded = tokenizer.decode(ids, skip_special_tokens=True).strip()
+                    results.append(decoded)
         return results
 
 

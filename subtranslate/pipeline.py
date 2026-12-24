@@ -64,6 +64,23 @@ def probe_video(video_path: str | Path) -> dict[str, object]:
             if st.get("codec_type") == "video":
                 width = int(st.get("width") or width)
                 height = int(st.get("height") or height)
+                rotation = 0
+                rot_tag = (st.get("tags") or {}).get("rotate")
+                if rot_tag is not None:
+                    try:
+                        rotation = int(round(float(rot_tag)))
+                    except (TypeError, ValueError):
+                        rotation = 0
+                if rotation == 0:
+                    for sd in st.get("side_data_list") or []:
+                        if "rotation" in sd:
+                            try:
+                                rotation = int(round(float(sd["rotation"])))
+                                break
+                            except (TypeError, ValueError):
+                                pass
+                if abs(rotation) % 180 == 90:
+                    width, height = height, width
                 r_fps = st.get("r_frame_rate") or st.get("avg_frame_rate") or "30/1"
                 if "/" in r_fps:
                     num, den = r_fps.split("/", 1)

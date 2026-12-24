@@ -241,6 +241,10 @@ async def api_upload(file: UploadFile = File(...)) -> SubtitleProject:
     with vpath.open("wb") as out:
         shutil.copyfileobj(file.file, out)
 
+    if not vpath.exists() or vpath.stat().st_size == 0:
+        shutil.rmtree(pdir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="ไฟล์วิดีโอที่อัปโหลดว่างเปล่า")
+
     return _build_project_from_file(project_id, vpath, filename)
 
 
@@ -452,11 +456,19 @@ def api_export(
         content = render_json(project)
         media = "application/json; charset=utf-8"
 
+    from urllib.parse import quote
+
     filename = f"{stem}.{tag}.{format}"
+    ascii_stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", stem).strip("._") or "subtitles"
+    ascii_filename = f"{ascii_stem}.{tag}.{format}"
+    if filename.isascii():
+        disposition = f'attachment; filename="{ascii_filename}"'
+    else:
+        disposition = f"attachment; filename=\"{ascii_filename}\"; filename*=UTF-8''{quote(filename)}"
     return Response(
         content=content.encode("utf-8"),
         media_type=media,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": disposition},
     )
 
 

@@ -12,7 +12,7 @@ from typing import Callable
 
 from .languages import normalize_lang_code, to_whisper_lang
 from .models import ProcessOptions, SubtitleSegment, WordTiming
-from .runtime import detect_ct2_device
+from .runtime import detect_ct2_device, is_cuda_runtime_error, mark_cuda_unavailable
 from .segmenter import resegment_words
 
 logger = logging.getLogger(__name__)
@@ -113,10 +113,7 @@ class SpeechExtractor:
                     _MODEL_CACHE[key] = WhisperModel(model_size, **kwargs)
                 except Exception as exc:
                     if device != "cpu":
-                        logger.warning(
-                            "CUDA Whisper init failed (%s); falling back to CPU int8.",
-                            exc,
-                        )
+                        mark_cuda_unavailable(str(exc))
                         cpu_key = (model_size, "cpu", "int8")
                         if cpu_key not in _MODEL_CACHE:
                             _MODEL_CACHE[cpu_key] = WhisperModel(
@@ -150,10 +147,10 @@ class SpeechExtractor:
         try:
             segments_gen, info = model.transcribe(audio_array, **kwargs)
             return list(segments_gen), info
-        except RuntimeError as exc:
+        except Exception as exc:
             # Handle missing libcudnn / libcublas during lazy CUDA kernel execution
-            if "cuda" in str(exc).lower() or "cudnn" in str(exc).lower() or "cublas" in str(exc).lower():
-                logger.warning("CUDA Whisper runtime failed (%s); retrying on CPU int8.", exc)
+            if is_cuda_runtime_error(exc):
+                mark_cuda_unavailable(str(exc))
                 cpu_model = self._get_model(model_size, force_cpu=True)
                 segments_gen, info = cpu_model.transcribe(audio_array, **kwargs)
                 return list(segments_gen), info

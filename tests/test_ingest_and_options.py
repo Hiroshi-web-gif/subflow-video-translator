@@ -120,3 +120,115 @@ def test_server_project_id_validation_and_runtime_device() -> None:
     r_bad = client.get("/api/projects/bad$id!")
     assert r_bad.status_code == 400
 
+
+def test_colab_notebook_guards_importer_cache_poisoning(tmp_path: Path) -> None:
+    import importlib
+    import sys
+
+    nb_path = Path(__file__).resolve().parent.parent / "SubFlow_Colab_Mobile.ipynb"
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    code_cells = ["".join(c["source"]) for c in nb["cells"] if c.get("cell_type") == "code"]
+    assert "sys.path_importer_cache.clear()" in code_cells[0]
+    assert "importlib.invalidate_caches()" in code_cells[0]
+    assert "sys.path_importer_cache.clear()" in code_cells[1]
+
+    # Simulate pre-clone sys.path poisoning and verify cache flush recovers import
+    fake_repo = str(tmp_path / "late_cloned_repo")
+    pkg_name = "dummy_colab_pkg_99"
+    sys.path.insert(0, fake_repo)
+    try:
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(pkg_name)
+        assert sys.path_importer_cache.get(fake_repo) is None
+
+        pkg_dir = Path(fake_repo) / pkg_name
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "__init__.py").write_text("VALUE = 42\n", encoding="utf-8")
+
+        sys.path_importer_cache.clear()
+        importlib.invalidate_caches()
+        mod = importlib.import_module(pkg_name)
+        assert mod.VALUE == 42
+    finally:
+        while fake_repo in sys.path:
+            sys.path.remove(fake_repo)
+        sys.modules.pop(pkg_name, None)
+        sys.path_importer_cache.pop(fake_repo, None)
+
+
+def test_server_unicode_thai_filename_export_and_empty_upload() -> None:
+    from fastapi.testclient import TestClient
+    from subtranslate.server import _PROJECTS, _STATE_LOCK, app
+
+    client = TestClient(app)
+
+    # 0-byte upload must return 400 cleanly
+    r_empty = client.post("/api/upload", files={"file": ("empty.mp4", b"", "video/mp4")})
+    assert r_empty.status_code == 400
+
+    # Non-ASCII Thai filename must not crash Starlette Latin-1 header encoding on /export
+    pid = "thaiexp01"
+    proj = SubtitleProject(
+        project_id=pid,
+        video_filename="คลิปละครสั้น_ตอนที่1.mp4",
+        video_path="/tmp/fake.mp4",
+        segments=[SubtitleSegment(id=1, start=0.2, end=1.8, text="你好", translated_text="สวัสดี")],
+    )
+    with _STATE_LOCK:
+        _PROJECTS[pid] = proj
+    try:
+        r_exp = client.get(f"/api/projects/{pid}/export?format=srt&variant=translated")
+        assert r_exp.status_code == 200
+        cd = r_exp.headers.get("content-disposition", "")
+        assert "filename*=UTF-8''" in cd
+        assert "สวัสดี" in r_exp.text
+    finally:
+        with _STATE_LOCK:
+            _PROJECTS.pop(pid, None)
+
+
+def test_probe_video_swaps_dimensions_on_rotation_metadata(tmp_path: Path) -> None:
+    import subprocess
+    from subtranslate.pipeline import probe_video
+
+    base_mp4 = tmp_path / "base_landscape.mp4"
+    rot_mp4 = tmp_path / "portrait_rotated.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x180:d=0.4:r=10",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(base_mp4),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-display_rotation:v:0",
+            "90",
+            "-i",
+            str(base_mp4),
+            "-c",
+            "copy",
+            str(rot_mp4),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    meta = probe_video(rot_mp4)
+    assert int(meta["height"]) > int(meta["width"])
+    assert (int(meta["width"]), int(meta["height"])) == (180, 320)
+
+
