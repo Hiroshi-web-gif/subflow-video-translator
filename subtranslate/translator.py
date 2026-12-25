@@ -1053,17 +1053,30 @@ class GeminiCascadeTranslator:
 GeminiFlashLiteTranslator = GeminiCascadeTranslator
 
 
+_OLLAMA_CACHE: tuple[float, str, dict[str, object]] | None = None
+
+
 def check_ollama_available(ollama_url: str = "http://localhost:11434") -> dict[str, object]:
-    """Check if a local Ollama daemon is running and list available local models."""
+    """Check if a local Ollama daemon is running with a fast 0.35s probe and 20s TTL cache."""
+    global _OLLAMA_CACHE
+    import time
+
+    now = time.monotonic()
+    norm_url = ollama_url.rstrip("/")
+    if _OLLAMA_CACHE is not None and _OLLAMA_CACHE[1] == norm_url and (now - _OLLAMA_CACHE[0]) < 20.0:
+        return dict(_OLLAMA_CACHE[2])
+
+    res: dict[str, object] = {"available": False, "models": []}
     try:
-        resp = httpx.get(f"{ollama_url.rstrip('/')}/api/tags", timeout=1.5)
+        resp = httpx.get(f"{norm_url}/api/tags", timeout=0.35)
         if resp.status_code == 200:
             data = resp.json()
             models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
-            return {"available": True, "models": models}
+            res = {"available": True, "models": models}
     except Exception:
         pass
-    return {"available": False, "models": []}
+    _OLLAMA_CACHE = (now, norm_url, res)
+    return dict(res)
 
 
 class OllamaTranslator:

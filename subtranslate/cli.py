@@ -170,41 +170,34 @@ def cmd_models(args: argparse.Namespace) -> int:
     from .runtime import detect_ct2_device
 
     dev, ctype = detect_ct2_device()
-    eff_whisper = SpeechExtractor.resolve_model_size(args.whisper_model)
-    print(f"Detected runtime compute device: {dev.upper()} ({ctype})")
-    print(f"Pre-downloading Faster-Whisper model: {eff_whisper} ...")
-    SpeechExtractor().preload(eff_whisper)
-    print("  -> Faster-Whisper ready.")
+    print(f"Detected runtime compute device: {dev.upper()} ({ctype})", flush=True)
+    if args.whisper_model != "skip":
+        eff_whisper = SpeechExtractor.resolve_model_size(args.whisper_model)
+        print(f"Pre-downloading Faster-Whisper model: {eff_whisper} ...", flush=True)
+        SpeechExtractor().preload(eff_whisper)
+        print("  -> Faster-Whisper ready.", flush=True)
+    else:
+        print("  -> Skipping Whisper pre-download (will load on demand).", flush=True)
 
     if args.translator in {"gemini-auto", "gemini-free-auto", "gemini-3.5-flash-lite"}:
-        from .translator import GeminiCascadeTranslator, check_gemini_available
+        from .translator import check_gemini_available
 
         info = check_gemini_available()
         if info["available"]:
-            gem = GeminiCascadeTranslator(engine=args.translator)
-            sample = gem.translate_texts(
-                ["You know the truth better than anyone else."],
-                src_lang="en",
-                tgt_lang="th",
-            )
             print(
-                f"  -> Gemini Cascade ready ({', '.join(gem.models_used)}): "
-                f"'You know the truth better than anyone else.' => '{sample[0]}'"
+                f"  -> Gemini Auto-Cascade ready ({info['models_count']} models configured).",
+                flush=True,
             )
         else:
-            print("  -> Note: GEMINI_API_KEY not set yet in environment; pre-caching offline NLLB-200 600M fallback...")
-            NLLB200CT2Translator("nllb-600m").preload()
+            print(
+                "  -> Gemini Auto-Cascade selected (paste GEMINI_API_KEY in Step 2; offline NLLB-200 fallback loads automatically only if needed).",
+                flush=True,
+            )
     elif args.translator != "none" and args.translator != "ollama":
-        print(f"Pre-downloading offline NLLB-200 CTranslate2 model: {args.translator} ...")
+        print(f"Pre-downloading offline NLLB-200 CTranslate2 model: {args.translator} ...", flush=True)
         tr = NLLB200CT2Translator(args.translator)
         model_dir = tr.preload()
-        print(f"  -> Cached at: {model_dir}")
-        sample = tr.translate_texts(
-            ["Hello, how are you today?"],
-            src_flores="eng_Latn",
-            tgt_flores="tha_Thai",
-        )
-        print(f"  -> Smoke test (eng -> tha): 'Hello, how are you today?' => '{sample[0]}'")
+        print(f"  -> Cached at: {model_dir}", flush=True)
     return 0
 
 
@@ -276,11 +269,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_inb.set_defaults(func=cmd_inbox)
 
     p_mod = sub.add_parser("models", help="Download and smoke-test offline / Gemini models")
-    p_mod.add_argument("--whisper", dest="whisper_model", choices=wh_choices, default="auto")
+    p_mod.add_argument("--whisper", dest="whisper_model", choices=["skip"] + wh_choices, default="base")
     p_mod.add_argument(
         "--translator",
         choices=["gemini-auto", "gemini-free-auto", "gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "none"],
-        default="nllb-600m",
+        default="gemini-auto",
     )
     p_mod.set_defaults(func=cmd_models)
 

@@ -539,10 +539,10 @@ class SpeechExtractor:
 
     @staticmethod
     def resolve_model_size(model_size: str) -> str:
-        """Resolve 'auto' to 'large-v3-turbo' on CUDA GPU and 'base' on CPU."""
+        """Resolve 'auto' to fast 'small' on CUDA GPU and 'base' on CPU (avoids 1.6GB download stall)."""
         if (model_size or "").strip().lower() in ("", "auto"):
             dev, _ = detect_ct2_device()
-            return "large-v3-turbo" if dev == "cuda" else "base"
+            return "small" if dev == "cuda" else "base"
         return model_size
 
     def extract(

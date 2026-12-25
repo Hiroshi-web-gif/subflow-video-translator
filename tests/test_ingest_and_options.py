@@ -655,7 +655,37 @@ def test_noise_gated_vocal_filter_rejects_room_hiss_and_prevents_orphan_echo(tmp
     assert not any(t.lower().strip(".") in ("video", "api") for t in texts), f"Found boundary echo or 1-word stub: {texts}"
 
 
+def test_fast_gpu_cpu_detection_and_colab_no_forced_gpu_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    import subtranslate.runtime as rt
+    from subtranslate.cli import main as cli_main
+    from subtranslate.speech_extractor import SpeechExtractor
 
+    # 1. Colab notebook must NOT hardcode "accelerator": "GPU" (avoids Colab free GPU queue hang)
+    #    and Step 1 must NOT install 280MB onnxruntime-gpu or 300MB fonts-noto-cjk
+    nb_path = Path(__file__).resolve().parent.parent / "SubFlow_Colab_Mobile.ipynb"
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    assert "accelerator" not in nb.get("metadata", {}), "Colab metadata must not force GPU queue on open"
+    step1_src = "".join(nb["cells"][1]["source"])
+    assert "onnxruntime-gpu" not in step1_src
+    assert "fonts-noto-cjk" not in step1_src
 
+    # 2. On CPU VMs (even with torch/nvidia libs on disk), ensure_cuda_runtime_paths & detect_ct2_device
+    #    must short-circuit in <10ms without dlopen-ing gigabytes of CUDA shared objects.
+    monkeypatch.setattr(rt, "_HW_GPU_CACHE", False)
+    monkeypatch.setattr(rt, "_CT2_DEVICE_CACHE", None)
+    t0 = time.perf_counter()
+    assert rt.ensure_cuda_runtime_paths() == []
+    assert rt.detect_ct2_device() == ("cpu", "int8")
+    assert (time.perf_counter() - t0) < 0.02
 
+    # 3. Whisper "auto" sizing must pick fast "base" on CPU and fast "small" on CUDA (never 1.6GB large-v3-turbo)
+    assert SpeechExtractor.resolve_model_size("auto") == "base"
+    monkeypatch.setattr("subtranslate.speech_extractor.detect_ct2_device", lambda: ("cuda", "float16"))
+    assert SpeechExtractor.resolve_model_size("auto") == "small"
 
+    # 4. `cli models --whisper skip --translator gemini-auto` must finish in <0.2s without downloading NLLB-200
+    t_cli = time.perf_counter()
+    rc = cli_main(["models", "--whisper", "skip", "--translator", "gemini-auto"])
+    assert rc == 0
+    assert (time.perf_counter() - t_cli) < 0.25

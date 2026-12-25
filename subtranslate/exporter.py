@@ -26,14 +26,20 @@ _PREFERRED_THAI_FONTS = [
 ]
 
 
+_THAI_FONT_CACHE: list[str] | None = None
+
+
 def detect_thai_fonts() -> list[str]:
-    """List Thai-capable fonts installed on the system via fontconfig."""
+    """List Thai-capable fonts installed on the system via fontconfig (cached per process)."""
+    global _THAI_FONT_CACHE
+    if _THAI_FONT_CACHE is not None:
+        return list(_THAI_FONT_CACHE)
     try:
         out = subprocess.check_output(
             ["fc-list", ":lang=th", "family"],
             stderr=subprocess.DEVNULL,
             text=True,
-            timeout=10,
+            timeout=5,
         )
     except Exception:
         return []
@@ -48,7 +54,9 @@ def detect_thai_fonts() -> list[str]:
     for f in sorted(found):
         if f not in ordered:
             ordered.append(f)
-    return ordered
+    if ordered:
+        _THAI_FONT_CACHE = ordered
+    return list(ordered)
 
 
 def pick_default_thai_font() -> str:
