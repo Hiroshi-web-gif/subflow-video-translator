@@ -135,6 +135,8 @@ def cmd_inbox(args: argparse.Namespace) -> int:
                 mode=args.mode,
                 source_lang=args.source_lang,
                 target_lang=args.target_lang,
+                speech_engine=args.speech_engine,
+                vocal_enhance=not args.no_vocal_enhance,
                 whisper_model=args.whisper_model,
                 translator_engine=args.translator,
                 roi=roi,
@@ -168,9 +170,10 @@ def cmd_models(args: argparse.Namespace) -> int:
     from .runtime import detect_ct2_device
 
     dev, ctype = detect_ct2_device()
+    eff_whisper = SpeechExtractor.resolve_model_size(args.whisper_model)
     print(f"Detected runtime compute device: {dev.upper()} ({ctype})")
-    print(f"Pre-downloading Faster-Whisper model: {args.whisper_model} ...")
-    SpeechExtractor().preload(args.whisper_model)
+    print(f"Pre-downloading Faster-Whisper model: {eff_whisper} ...")
+    SpeechExtractor().preload(eff_whisper)
     print("  -> Faster-Whisper ready.")
 
     if args.translator in {"gemini-auto", "gemini-free-auto", "gemini-3.5-flash-lite"}:
@@ -219,14 +222,17 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from .translator import resolve_gemini_api_key
+
     parser = argparse.ArgumentParser(
         prog="subtranslate",
         description="Video timestamp extractor & context-polished Thai subtitle studio (Multi-Model Gemini Cascade + Offline NLLB).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    has_gem = bool(resolve_gemini_api_key())
     tr_choices = ["gemini-auto", "gemini-free-auto", "gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "ollama", "none"]
-    wh_choices = ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
+    wh_choices = ["auto", "tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
     sp_choices = ["whisper", "whisper+gemini", "gemini-audio"]
 
     p_proc = sub.add_parser("process", help="Extract & translate subtitles for a video, URL, or folder batch")
@@ -235,10 +241,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_proc.add_argument("--mode", choices=["speech", "ocr", "hybrid"], default="hybrid")
     p_proc.add_argument("--source-lang", default="auto", help="ISO language code or 'auto'")
     p_proc.add_argument("--target-lang", default="th", help="Target ISO language code (default: th)")
-    p_proc.add_argument("--speech-engine", choices=sp_choices, default="whisper+gemini")
+    p_proc.add_argument("--speech-engine", choices=sp_choices, default="whisper+gemini" if has_gem else "whisper")
     p_proc.add_argument("--no-vocal-enhance", action="store_true", help="Disable dynamic quiet/hoarse vocal enhancement")
-    p_proc.add_argument("--whisper-model", choices=wh_choices, default="base")
-    p_proc.add_argument("--translator", choices=tr_choices, default="nllb-600m")
+    p_proc.add_argument("--whisper-model", choices=wh_choices, default="auto")
+    p_proc.add_argument("--translator", choices=tr_choices, default="gemini-auto" if has_gem else "nllb-600m")
     p_proc.add_argument("--gemini-model", default="auto", help="Optional starting Gemini model ID (default: auto cascade)")
     p_proc.add_argument("--ollama-model", default="qwen2.5:7b")
     p_proc.add_argument("--ollama-url", default="http://localhost:11434")
@@ -260,15 +266,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_inb.add_argument("--mode", choices=["speech", "ocr", "hybrid"], default="hybrid")
     p_inb.add_argument("--source-lang", default="auto")
     p_inb.add_argument("--target-lang", default="th")
-    p_inb.add_argument("--whisper-model", choices=wh_choices, default="small")
-    p_inb.add_argument("--translator", choices=tr_choices, default="gemini-auto")
+    p_inb.add_argument("--speech-engine", choices=sp_choices, default="whisper+gemini" if has_gem else "whisper")
+    p_inb.add_argument("--no-vocal-enhance", action="store_true")
+    p_inb.add_argument("--whisper-model", choices=wh_choices, default="auto")
+    p_inb.add_argument("--translator", choices=tr_choices, default="gemini-auto" if has_gem else "nllb-600m")
     p_inb.add_argument("--bilingual", action="store_true")
     p_inb.add_argument("--opaque-box", action="store_true")
     p_inb.add_argument("--burn-video", action="store_true", default=True)
     p_inb.set_defaults(func=cmd_inbox)
 
     p_mod = sub.add_parser("models", help="Download and smoke-test offline / Gemini models")
-    p_mod.add_argument("--whisper", dest="whisper_model", choices=wh_choices, default="base")
+    p_mod.add_argument("--whisper", dest="whisper_model", choices=wh_choices, default="auto")
     p_mod.add_argument(
         "--translator",
         choices=["gemini-auto", "gemini-free-auto", "gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "none"],

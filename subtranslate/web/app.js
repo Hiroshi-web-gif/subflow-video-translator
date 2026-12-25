@@ -58,6 +58,7 @@
     addSegmentBtn: el("addSegmentBtn"),
     retranslateAllBtn: el("retranslateAllBtn"),
     saveSegmentsBtn: el("saveSegmentsBtn"),
+    aiContextBanner: el("aiContextBanner"),
     subtitleList: el("subtitleList"),
     sourceLangSelect: el("sourceLangSelect"),
     targetLangSelect: el("targetLangSelect"),
@@ -204,12 +205,17 @@
     if (mode === "ocr" && state.project) {
       setRoiVisible(true);
     }
+    syncTranslatorFields();
   }
 
   function syncTranslatorFields() {
     const val = refs.translatorSelect.value || "";
+    const spVal = (refs.speechEngineSelect && refs.speechEngineSelect.value) || "";
+    const needsGem =
+      val.startsWith("gemini-") ||
+      (state.mode !== "ocr" && (spVal === "whisper+gemini" || spVal === "gemini-audio"));
     if (refs.geminiConfigField) {
-      refs.geminiConfigField.hidden = !val.startsWith("gemini-");
+      refs.geminiConfigField.hidden = !needsGem;
     }
     if (refs.ollamaConfigField) {
       refs.ollamaConfigField.hidden = val !== "ollama";
@@ -302,10 +308,32 @@
       .join("");
   }
 
+  function renderAiContextBanner(proj) {
+    if (!refs.aiContextBanner) return;
+    if (!proj || (!proj.speech_model_used && !proj.translator_model_used && !proj.story_summary)) {
+      refs.aiContextBanner.hidden = true;
+      refs.aiContextBanner.innerHTML = "";
+      return;
+    }
+    const parts = [];
+    if (proj.speech_model_used) {
+      parts.push(`<span>🎙️ จับเสียง: <strong>${escapeHtml(proj.speech_model_used)}</strong></span>`);
+    }
+    if (proj.translator_model_used) {
+      parts.push(`<span>🤖 แปล/เกลา: <strong>${escapeHtml(proj.translator_model_used)}</strong></span>`);
+    }
+    if (proj.story_summary) {
+      parts.push(`<span>🧠 บริบทคลิป: ${escapeHtml(proj.story_summary)}</span>`);
+    }
+    refs.aiContextBanner.innerHTML = parts.join("");
+    refs.aiContextBanner.hidden = parts.length === 0;
+  }
+
   function renderSegments() {
     const proj = state.project;
     const segs = proj ? proj.segments : [];
     refs.segmentCount.textContent = `${segs.length} บรรทัด`;
+    renderAiContextBanner(proj);
 
     if (proj && proj.detected_lang) {
       refs.detectedLangTag.textContent = `${proj.detected_lang.toUpperCase()} → ${(proj.target_lang || "th").toUpperCase()}`;
@@ -613,7 +641,12 @@
           showError("ข้อมูลตอบกลับไม่ถูกต้อง");
         }
       } else {
-        showError("อัปโหลดวิดีโอไม่สำเร็จ");
+        let errMsg = "อัปโหลดวิดีโอไม่สำเร็จ";
+        try {
+          const errData = JSON.parse(xhr.responseText || "{}");
+          if (errData && errData.detail) errMsg = String(errData.detail);
+        } catch (_) {}
+        showError(errMsg);
       }
     });
     xhr.addEventListener("error", () => {
@@ -681,7 +714,7 @@
       target_lang: refs.targetLangSelect.value || "th",
       speech_engine: (refs.speechEngineSelect && refs.speechEngineSelect.value) || "whisper+gemini",
       vocal_enhance: refs.vocalEnhanceCheck ? Boolean(refs.vocalEnhanceCheck.checked) : true,
-      whisper_model: refs.whisperModelSelect.value || "base",
+      whisper_model: refs.whisperModelSelect.value || "auto",
       translator_engine: refs.translatorSelect.value || "gemini-auto",
       gemini_model: "auto",
       gemini_api_key: (refs.geminiApiKeyInput && refs.geminiApiKeyInput.value.trim()) || "",
@@ -771,8 +804,8 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(currentOptions()),
       });
-      if (!res.ok) throw new Error("ไม่สามารถเริ่มประมวลผลได้");
-      const st = await res.json();
+      const st = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(st.detail || "ไม่สามารถเริ่มประมวลผลได้");
       renderProgress(st);
       startPolling();
     } catch (err) {
@@ -793,8 +826,8 @@
           shift_ms: shiftMs,
         }),
       });
-      if (!res.ok) throw new Error("บันทึกการแก้ไขไม่สำเร็จ");
-      const updated = await res.json();
+      const updated = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(updated.detail || "บันทึกการแก้ไขไม่สำเร็จ");
       state.project = updated;
       setDirty(false);
       renderSegments();
@@ -825,8 +858,8 @@
           glossary: parseGlossary(refs.glossaryInput.value),
         }),
       });
-      if (!res.ok) throw new Error("แปลใหม่ไม่สำเร็จ");
-      const updated = await res.json();
+      const updated = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(updated.detail || "แปลใหม่ไม่สำเร็จ");
       state.project = updated;
       renderSegments();
       showToast("อัปเดตคำแปลภาษาไทยเรียบร้อย!");
@@ -847,8 +880,8 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ variant, opaque_box }),
       });
-      if (!res.ok) throw new Error("ไม่สามารถเริ่มฝังซับลงวิดีโอได้");
-      const st = await res.json();
+      const st = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(st.detail || "ไม่สามารถเริ่มฝังซับลงวิดีโอได้");
       renderProgress(st);
       startPolling();
     } catch (err) {
@@ -1001,6 +1034,9 @@
     });
 
     refs.translatorSelect.addEventListener("change", syncTranslatorFields);
+    if (refs.speechEngineSelect) {
+      refs.speechEngineSelect.addEventListener("change", syncTranslatorFields);
+    }
 
     refs.toggleRoiBtn.addEventListener("click", () => setRoiVisible(!state.roiVisible));
     refs.processBtn.addEventListener("click", startProcessing);

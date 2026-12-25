@@ -27,6 +27,7 @@ class HybridExtractor:
     def __init__(self) -> None:
         self.speech = SpeechExtractor()
         self.ocr = HardsubOCRExtractor()
+        self.last_speech_models_used: list[str] = []
 
     def extract(
         self,
@@ -37,6 +38,7 @@ class HybridExtractor:
     ) -> tuple[list[SubtitleSegment], str]:
         speech_segs: list[SubtitleSegment] = []
         speech_lang = ""
+        self.last_speech_models_used = []
         audio_present = has_audio_stream(video_path)
 
         if audio_present:
@@ -47,6 +49,7 @@ class HybridExtractor:
             speech_segs, speech_lang = self.speech.extract(
                 video_path, options, duration=duration, progress_cb=_sp_cb
             )
+            self.last_speech_models_used = list(getattr(self.speech, "last_models_used", []))
 
         def _ocr_cb(stage: str, frac: float, msg: str) -> None:
             if progress_cb:

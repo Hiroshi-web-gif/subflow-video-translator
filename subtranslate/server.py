@@ -175,7 +175,7 @@ def api_capabilities() -> dict[str, object]:
     device, compute_type = detect_ct2_device()
     return {
         "languages": SUPPORTED_LANGUAGES,
-        "whisper_models": ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"],
+        "whisper_models": ["auto", "tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"],
         "speech_engines": [
             {
                 "id": "whisper+gemini",
@@ -265,7 +265,7 @@ def api_list_projects() -> list[dict[str, object]]:
     return items[:25]
 
 
-def _build_project_from_file(project_id: str, vpath: Path, filename: str) -> SubtitleProject:
+def _build_project_from_file(project_id: str, vpath: Path, filename: str, ocr_fps: float = 5.0) -> SubtitleProject:
     meta = probe_video(vpath)
     width = int(meta["width"])
     height = int(meta["height"])
@@ -289,7 +289,9 @@ def _build_project_from_file(project_id: str, vpath: Path, filename: str) -> Sub
             roi=auto_roi,
             speech_engine=default_sp,
             vocal_enhance=True,
+            whisper_model="auto",
             translator_engine=default_tr,
+            ocr_fps=ocr_fps,
         ),
         created_at=now,
         updated_at=now,
@@ -357,24 +359,7 @@ def api_create_demo() -> SubtitleProject:
     vpath = pdir / "source.mp4"
     shutil.copy2(demo_cache, vpath)
 
-    meta = probe_video(vpath)
-    now = _now_iso()
-    project = SubtitleProject(
-        project_id=project_id,
-        video_filename="demo_multilingual.mp4",
-        video_path=str(vpath),
-        duration=float(meta["duration"]),
-        width=int(meta["width"]),
-        height=int(meta["height"]),
-        fps=float(meta["fps"]),
-        has_audio=bool(meta["has_audio"]),
-        target_lang="th",
-        mode="hybrid",
-        options=ProcessOptions(mode="hybrid", ocr_fps=10.0),
-        created_at=now,
-        updated_at=now,
-    )
-    _save_project(project)
+    project = _build_project_from_file(project_id, vpath, "demo_multilingual.mp4", ocr_fps=10.0)
     _set_job(project_id, JobStatus(state="idle", message="โหลดวิดีโอตัวอย่างเรียบร้อย กดเริ่มประมวลผลได้ทันที"))
     return project
 
@@ -402,6 +387,8 @@ def api_get_status(project_id: str) -> JobStatus:
 @app.post("/api/projects/{project_id}/process")
 def api_process_project(project_id: str, options: ProcessOptions) -> JobStatus:
     project = _load_project(project_id)
+    if _get_job(project_id).state in ("queued", "running"):
+        raise HTTPException(status_code=409, detail="โปรเจคนี้กำลังประมวลผลอยู่ กรุณารอสักครู่")
     status = JobStatus(state="queued", stage="queue", progress=1.0, message="กำลังเข้าคิวประมวลผล...")
     _set_job(project_id, status)
 
@@ -470,7 +457,7 @@ def api_retranslate(project_id: str, body: RetranslateRequest) -> SubtitleProjec
             "source_lang": body.source_lang or project.options.source_lang,
             "target_lang": body.target_lang,
             "translator_engine": body.translator_engine,
-            "gemini_model": body.gemini_model or "gemini-3.5-flash-lite",
+            "gemini_model": body.gemini_model or "auto",
             "gemini_api_key": body.gemini_api_key,
             "ollama_model": body.ollama_model,
             "ollama_url": body.ollama_url,
@@ -479,10 +466,23 @@ def api_retranslate(project_id: str, body: RetranslateRequest) -> SubtitleProjec
     )
     translator = SubtitleTranslator()
     if body.segment_id is not None:
+        ctx_hint: dict[str, object] = {}
+        if project.story_summary:
+            ctx_hint["summary"] = project.story_summary
+        neighbors = [
+            {"id": s.id, "orig": s.text, "thai": s.translated_text}
+            for s in project.segments
+            if s.id != body.segment_id and abs(s.id - body.segment_id) <= 3 and s.translated_text
+        ]
+        if neighbors:
+            ctx_hint["surrounding_lines"] = neighbors
+
         new_segs: list[SubtitleSegment] = []
         for seg in project.segments:
             if seg.id == body.segment_id:
-                tr = translator.translate_segments([seg], opts, use_cache=False)[0]
+                tr = translator.translate_segments(
+                    [seg], opts, use_cache=False, context_hint=ctx_hint or None
+                )[0]
                 new_segs.append(tr)
             else:
                 new_segs.append(seg)
@@ -550,6 +550,8 @@ def api_burn_video(project_id: str, body: BurnRequest) -> JobStatus:
     project = _load_project(project_id)
     if not project.segments:
         raise HTTPException(status_code=400, detail="No subtitle segments to burn")
+    if _get_job(project_id).state in ("queued", "running"):
+        raise HTTPException(status_code=409, detail="โปรเจคนี้กำลังประมวลผลอยู่ กรุณารอสักครู่")
 
     status = JobStatus(state="queued", stage="burn", progress=10.0, message="เตรียมฝังซับไตเติลลงวิดีโอ...")
     _set_job(project_id, status)

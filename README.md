@@ -16,10 +16,10 @@
 
 | หน้าที่ | โมเดล / เครื่องมือ | จุดเด่น |
 | :--- | :--- | :--- |
-| ถอดเสียงพูด + กู้เสียงเบา/เสียงแหบ | **FFmpeg Vocal Boost** (`speechnorm` + `dynaudnorm`) + **Faster-Whisper (`large-v3-turbo` / `large-v3`)** + **Gemini Audio (`gemini-3.5-transcribe` & Multimodal Cascade)** | ขยายเสียงพูดเบา/เสียงแหบ/กระซิบอัตโนมัติ ตรวจจับช่วงตกหล่น 3 ชั้น (Sensitive VAD → Local Whisper Rescue → Gemini Audio ฟังเสียงจริงเก็บตก) ไม่พลาดคำพูดสำคัญ |
+| ถอดเสียงพูด + กู้เสียงเบา/เสียงแหบไร้เสียงซ่า | **Noise-Gated Vocal Boost** (`acompressor` + `dynaudnorm`) + **Silero VAD Speech-Island Rescue** + **Faster-Whisper (`auto` → `large-v3-turbo` บน GPU)** + **Gemini Audio (`gemini-3.5-transcribe`)** | ดันเฉพาะเสียงพูดเบา/เสียงแหบโดยไม่ขยายเสียงซ่าช่วงเงียบ ค้นหาเกาะเสียงพูดที่ตกหล่น 3 ชั้น และตัดปัญหาคำซ้ำท้ายประโยค |
 | จับซับฝังภาพ (Hardsub OCR) | **RapidOCR v3 (PP-OCRv4 Mobile ONNX)** + **Tesseract 5.3** | สกัดเฉพาะเส้นตัวอักษรซับ (ไม่สนฉากหลังขยับ เร็วขึ้น 50 เท่า) + **Binary-search ระดับเฟรม** |
-| อ่านบริบททั้งคลิป & เกลาซับภาษาไทย | **Gemini Auto-Cascade 19 รุ่น (`gemini-4-neon` → `gemini-4-helium` → `gemini-4-hydrogen` → `gemini-3.8/3.6-flash` → `gemini-3.5/3.1-flash-lite` → `gemma-4`)** + สำรอง **NLLB-200** / **Ollama** | อ่านบททั้งคลิปก่อนวิเคราะห์โทน/สรรพนาม แล้วเกลาคำเป็นภาษาพูดไทยธรรมชาติ สลับโมเดลทันทีหากติดโควต้า (`429`/`503`/`404`) + แคช SQLite |
-| ส่งออก & ฝังซับลงวิดีโอ | **FFmpeg `libass`** + ฟอนต์ไทย (`Noto Sans Thai` / `Waree`) | ส่งออก `.srt`, `.vtt`, `.ass`, `.json`, สองภาษา และโหมดกล่องพื้นหลังทึบปิดทับซับเดิม (`--opaque-box`) |
+| อ่านบริบททั้งคลิป & เกลาซับภาษาไทย | **Fast Gemini Auto-Cascade (`gemini-4-neon/carbon` → `gemini-4-hydrogen` → `gemini-3-flash-preview` → `gemini-3.5/3.1-flash-lite` → `gemma-4`)** + สำรอง **NLLB-200** | อ่านบททั้งคลิปก่อนวิเคราะห์โทน/สรรพนาม เกลาคำเป็นภาษาพูดไทยธรรมชาติ กู้คืนบรรทัดตกหล่นอัตโนมัติ และแก้สระอำแตก (`ำ`) 100% |
+| ตัดบรรทัดคำไทย & ฝังซับลงวิดีโอ | **Thai Syllable-Safe Line Wrapper** + **FFmpeg `libass`** (`Noto Sans Thai` / `Waree`) | ตัดบรรทัดภาษาไทยตามพยางค์/คำเชื่อมอัตโนมัติ ไม่ล้นขอบจอคลิปแนวตั้ง `9:16` / `16:9` รองรับไฟล์ `.MOV` จาก iPhone และกล่องทึบปิดทับซับเดิม |
 
 ## การติดตั้ง (บนเครื่องของคุณ)
 

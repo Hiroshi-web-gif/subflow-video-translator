@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 from .models import ExportVariant, SubtitleProject, SubtitleSegment
-from .segmenter import format_ass_time, format_srt_time, format_vtt_time
+from .segmenter import format_ass_time, format_srt_time, format_vtt_time, wrap_subtitle_lines
 
 logger = logging.getLogger(__name__)
 
@@ -56,9 +56,27 @@ def pick_default_thai_font() -> str:
     return fonts[0] if fonts else "Noto Sans Thai"
 
 
-def _segment_text_for_variant(seg: SubtitleSegment, variant: ExportVariant) -> str:
+def _max_line_chars_for_project(project: SubtitleProject) -> int:
+    width = max(320, int(project.width or 1280))
+    height = max(240, int(project.height or 720))
+    # Portrait 9:16 mobile clips are narrow horizontally -> 26 visual chars/line prevents any edge clipping
+    if height > width:
+        return 26
+    return 42
+
+
+def _segment_text_for_variant(
+    seg: SubtitleSegment,
+    variant: ExportVariant,
+    max_line_chars: int | None = None,
+) -> str:
     orig = (seg.text or "").strip()
     trans = (seg.translated_text or "").strip()
+    if max_line_chars:
+        if trans:
+            trans = wrap_subtitle_lines(trans, max_visual_chars=max_line_chars)
+        if orig:
+            orig = wrap_subtitle_lines(orig, max_visual_chars=max_line_chars + 6)
     if variant == "original":
         return orig or trans
     if variant == "bilingual":
@@ -69,9 +87,10 @@ def _segment_text_for_variant(seg: SubtitleSegment, variant: ExportVariant) -> s
 
 
 def render_srt(project: SubtitleProject, variant: ExportVariant = "translated") -> str:
+    max_chars = _max_line_chars_for_project(project)
     lines: list[str] = []
     for idx, seg in enumerate(project.segments, start=1):
-        txt = _segment_text_for_variant(seg, variant)
+        txt = _segment_text_for_variant(seg, variant, max_line_chars=max_chars)
         if not txt:
             continue
         lines.append(str(idx))
@@ -82,9 +101,10 @@ def render_srt(project: SubtitleProject, variant: ExportVariant = "translated") 
 
 
 def render_vtt(project: SubtitleProject, variant: ExportVariant = "translated") -> str:
+    max_chars = _max_line_chars_for_project(project)
     lines: list[str] = ["WEBVTT", ""]
     for idx, seg in enumerate(project.segments, start=1):
-        txt = _segment_text_for_variant(seg, variant)
+        txt = _segment_text_for_variant(seg, variant, max_line_chars=max_chars)
         if not txt:
             continue
         lines.append(str(idx))
@@ -106,25 +126,29 @@ def render_ass(
     margin_v: int | None = None,
     opaque_box: bool = False,
 ) -> str:
-    """Render styled ASS subtitles tuned for Thai diacritics on both 16:9 and 9:16 videos."""
+    """Render styled ASS subtitles tuned for Thai diacritics & safe wrapping on 16:9 and 9:16 videos."""
     width = max(320, int(project.width or 1280))
     height = max(240, int(project.height or 720))
+    is_portrait = height > width
     chosen_font = font_name or pick_default_thai_font()
 
-    # Scale cleanly relative to shorter side so vertical 9:16 & landscape 16:9 look balanced
+    # Scale cleanly relative to shorter side so vertical 9:16 & landscape 16:9 never clip horizontally
     short_side = min(width, height)
-    primary_size = font_size or max(24, int(round(short_side * 0.062)))
-    secondary_size = max(18, int(round(primary_size * 0.68)))
-    v_margin = margin_v if margin_v is not None else max(24, int(round(height * 0.065)))
+    size_factor = 0.050 if is_portrait else 0.058
+    primary_size = font_size or max(22, int(round(short_side * size_factor)))
+    secondary_size = max(16, int(round(primary_size * 0.68)))
+    v_margin = margin_v if margin_v is not None else max(28, int(round(height * (0.085 if is_portrait else 0.065))))
+    h_margin = max(24, int(round(width * 0.055)))
     outline = max(2, int(round(primary_size * 0.07)))
     shadow = max(1, int(round(primary_size * 0.03)))
+    max_chars = _max_line_chars_for_project(project)
 
     if opaque_box:
         border_style = 3
         outline_colour = "&H20141210"
         back_colour = "&H20141210"
-        primary_outline = max(8, int(round(primary_size * 0.22)))
-        secondary_outline = max(6, int(round(secondary_size * 0.20)))
+        primary_outline = max(7, int(round(primary_size * 0.20)))
+        secondary_outline = max(5, int(round(secondary_size * 0.18)))
         eff_shadow = 0
     else:
         border_style = 1
@@ -137,7 +161,7 @@ def render_ass(
     header = f"""[Script Info]
 Title: {project.video_filename}
 ScriptType: v4.00+
-WrapStyle: 0
+WrapStyle: 2
 ScaledBorderAndShadow: yes
 YCbCr Matrix: TV.709
 PlayResX: {width}
@@ -145,8 +169,8 @@ PlayResY: {height}
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{chosen_font},{primary_size},&H00FFFFFF,&H0000FFFF,{outline_colour},{back_colour},1,0,0,0,100,100,0,0,{border_style},{primary_outline},{eff_shadow},2,36,36,{v_margin},1
-Style: BilingualOrig,{chosen_font},{secondary_size},&H00CBD5E1,&H0000FFFF,{outline_colour},{back_colour},0,0,0,0,100,100,0,0,{border_style},{secondary_outline},{eff_shadow},2,36,36,{v_margin},1
+Style: Default,{chosen_font},{primary_size},&H00FFFFFF,&H0000FFFF,{outline_colour},{back_colour},1,0,0,0,100,100,0,0,{border_style},{primary_outline},{eff_shadow},2,{h_margin},{h_margin},{v_margin},1
+Style: BilingualOrig,{chosen_font},{secondary_size},&H00CBD5E1,&H0000FFFF,{outline_colour},{back_colour},0,0,0,0,100,100,0,0,{border_style},{secondary_outline},{eff_shadow},2,{h_margin},{h_margin},{v_margin},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -159,13 +183,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         trans = (seg.translated_text or "").strip()
 
         if variant == "bilingual" and trans and orig and trans != orig:
-            # Show Thai prominently above the smaller original subtitle line
+            wrapped_tr = wrap_subtitle_lines(trans, max_visual_chars=max_chars)
+            wrapped_or = wrap_subtitle_lines(orig, max_visual_chars=max_chars + 8)
             payload = (
-                f"{_ass_escape(trans)}\\N"
-                f"{{\\rBilingualOrig}}{_ass_escape(orig)}"
+                f"{_ass_escape(wrapped_tr)}\\N"
+                f"{{\\rBilingualOrig}}{_ass_escape(wrapped_or)}"
             )
         else:
-            body = _segment_text_for_variant(seg, variant)
+            body = _segment_text_for_variant(seg, variant, max_line_chars=max_chars)
             if not body:
                 continue
             payload = _ass_escape(body)
@@ -239,12 +264,16 @@ def burn_subtitles_to_video(
             encoding="utf-8",
         )
 
-        # Run inside tmpdir with bare filename "sub.ass" to avoid FFmpeg filter path-escaping issues
+        # Explicit -map 0:v:0 -map 0:a? drops QuickTime tmcd/data tracks so iPhone .MOV files mux cleanly
         cmd = [
             "ffmpeg",
             "-y",
             "-i",
             str(src),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
             "-vf",
             "ass=sub.ass",
             "-c:v",
@@ -263,12 +292,16 @@ def burn_subtitles_to_video(
         ]
         proc = subprocess.run(cmd, cwd=str(tmp), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         if proc.returncode != 0:
-            # Retry re-encoding audio to AAC in case container audio codec isn't MP4-compatible
+            # Retry re-encoding audio to AAC in case container audio codec (e.g. Opus/PCM) isn't MP4-compatible
             cmd_retry = [
                 "ffmpeg",
                 "-y",
                 "-i",
                 str(src),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a?",
                 "-vf",
                 "ass=sub.ass",
                 "-c:v",

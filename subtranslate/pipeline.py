@@ -132,16 +132,27 @@ def extract_and_translate(
     def _ext_cb(stage: str, frac: float, msg: str) -> None:
         _emit(stage, 5.0 + frac * 57.0, msg)
 
+    speech_model_used = ""
     if options.mode == "speech":
-        segments, det_lang = SpeechExtractor().extract(
+        sp_ext = SpeechExtractor()
+        segments, det_lang = sp_ext.extract(
             vpath, options, duration=duration, progress_cb=_ext_cb
         )
+        speech_model_used = ", ".join(getattr(sp_ext, "last_models_used", []))
+        if not segments:
+            _emit("ocr", 45.0, "ไม่พบเสียงพูดในคลิป — กำลังสแกนซับฝังบนภาพ (OCR) สำรองอัตโนมัติ...")
+            segments, det_lang = HardsubOCRExtractor().extract(vpath, options, progress_cb=_ext_cb)
+            if segments:
+                speech_model_used = "ocr-fallback"
     elif options.mode == "ocr":
         segments, det_lang = HardsubOCRExtractor().extract(vpath, options, progress_cb=_ext_cb)
+        speech_model_used = "ocr"
     else:
-        segments, det_lang = HybridExtractor().extract(
+        hy_ext = HybridExtractor()
+        segments, det_lang = hy_ext.extract(
             vpath, options, duration=duration, progress_cb=_ext_cb
         )
+        speech_model_used = ", ".join(hy_ext.last_speech_models_used) or ("ocr" if segments else "")
 
     # Phase 2: translation + whole-clip context polishing (64% -> 96%)
     translator_model_used = ""
@@ -172,6 +183,7 @@ def extract_and_translate(
             "segments": segments,
             "options": options,
             "burned_video_path": None,
+            "speech_model_used": speech_model_used,
             "translator_model_used": translator_model_used,
             "story_summary": story_summary,
             "updated_at": _now_iso(),

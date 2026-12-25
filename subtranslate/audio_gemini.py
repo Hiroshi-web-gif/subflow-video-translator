@@ -27,22 +27,20 @@ logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[str, float, str], None]
 
-# Audio-capable multimodal Gemini models (Paid -> Free cascade for timestamped JSON transcription)
+# Audio-capable multimodal Gemini models ordered for fast response + high accuracy (Paid -> Fast High-IQ Free)
 GEMINI_AUDIO_MODELS: tuple[str, ...] = (
     "gemini-4-neon",
     "gemini-4-carbon",
-    "gemini-4-helium",
     "gemini-3.1-pro-preview",
     "gemini-4-hydrogen",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
     "gemini-3-flash-preview",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-flash-latest",
     "gemini-flash-lite-latest",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-4-helium",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
 )
 
 # Dedicated high-sensitivity speech-to-text models (excellent for hoarse/whispered gap slices)
@@ -52,7 +50,8 @@ GEMINI_TRANSCRIBE_MODELS: tuple[str, ...] = (
 )
 
 _NON_SPEECH_RE = re.compile(
-    r"^[\s\[\(\{<]*(?:no[_\s-]*speech|silence|silent|music|bgm|applause|laughter|noise|sound\s*effect|inaudible|none|\.\.\.)[\s\]\)\}>.!?,]*$",
+    r"^[\s\[\(\{<]*(?:no[_\s-]*speech|silence|silent|music|bgm|applause|laughter|noise|"
+    r"sound\s*effect|inaudible|none|null|n/?a|\.\.\.|…+)[\s\]\)\}>.!?,]*$",
     re.IGNORECASE,
 )
 
@@ -62,7 +61,9 @@ def _clean_transcribed_line(text: str) -> str:
     if not txt or _NON_SPEECH_RE.match(txt):
         return ""
     # Strip bracketed stage directions like [music] or (sighs) if they wrap the whole line
-    stripped = re.sub(r"^\s*[\[\(][^\]\)]{1,30}[\]\)]\s*$", "", txt).strip()
+    stripped = re.sub(r"^\s*[\[\(][^\]\)]{1,40}[\]\)]\s*$", "", txt).strip()
+    if not stripped or _NON_SPEECH_RE.match(stripped):
+        return ""
     return stripped
 
 
@@ -114,13 +115,20 @@ class GeminiAudioTranscriber:
         self.model_chain = list(model_chain or GEMINI_AUDIO_MODELS)
         self.models_used: list[str] = []
 
+    def _timeout_for_model(self, model_id: str, json_mode: bool) -> float:
+        if not json_mode:
+            return 14.0
+        if "flash-lite" in model_id or "3-flash-preview" in model_id:
+            return 22.0
+        return 16.0
+
     def _call_native_audio(
         self,
         model_id: str,
         prompt: str,
         audio_b64: str,
         json_mode: bool = True,
-        timeout: float = 45.0,
+        timeout: float = 20.0,
     ) -> str:
         url = f"{self.NATIVE_BASE_URL}/{model_id}:generateContent"
         payload: dict[str, object] = {
@@ -135,7 +143,10 @@ class GeminiAudioTranscriber:
             ]
         }
         if json_mode:
-            payload["generationConfig"] = {"responseMimeType": "application/json"}
+            gen_cfg: dict[str, object] = {"responseMimeType": "application/json"}
+            if "flash" in model_id or "helium" in model_id or "hydrogen" in model_id:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+            payload["generationConfig"] = gen_cfg
 
         resp = httpx.post(
             url,
@@ -143,23 +154,33 @@ class GeminiAudioTranscriber:
             json=payload,
             timeout=timeout,
         )
-        if resp.status_code == 400 and json_mode and "json" in resp.text.lower():
-            payload.pop("generationConfig", None)
-            resp = httpx.post(
-                url,
-                headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-                json=payload,
-                timeout=timeout,
-            )
+        if resp.status_code == 400 and json_mode:
+            low = resp.text.lower()
+            if "thinking" in low:
+                payload["generationConfig"] = {"responseMimeType": "application/json"}
+                resp = httpx.post(
+                    url,
+                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=timeout,
+                )
+            elif "json" in low:
+                payload.pop("generationConfig", None)
+                resp = httpx.post(
+                    url,
+                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=timeout,
+                )
         resp.raise_for_status()
         data = resp.json()
         candidates = data.get("candidates") or []
         if not candidates:
             return ""
         parts = (candidates[0].get("content") or {}).get("parts") or []
-        chunks = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
+        chunks = [str(p.get("text") or "") for p in parts if not p.get("thought") and p.get("text")]
         if not chunks and parts:
-            chunks = [parts[-1].get("text", "")]
+            chunks = [str(parts[-1].get("text") or "")]
         return "\n".join(chunks).strip()
 
     def _call_openai_compat_audio(
@@ -168,7 +189,7 @@ class GeminiAudioTranscriber:
         prompt: str,
         audio_b64: str,
         json_mode: bool = True,
-        timeout: float = 45.0,
+        timeout: float = 20.0,
     ) -> str:
         payload: dict[str, object] = {
             "model": model_id,
@@ -184,6 +205,8 @@ class GeminiAudioTranscriber:
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+            if "flash" in model_id or "helium" in model_id or "hydrogen" in model_id:
+                payload["reasoning_effort"] = "low"
 
         resp = httpx.post(
             self.OPENAI_COMPAT_URL,
@@ -194,20 +217,35 @@ class GeminiAudioTranscriber:
             json=payload,
             timeout=timeout,
         )
-        if resp.status_code == 400 and json_mode and "json" in resp.text.lower():
-            payload.pop("response_format", None)
-            resp = httpx.post(
-                self.OPENAI_COMPAT_URL,
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=timeout,
-            )
+        if resp.status_code == 400 and json_mode:
+            low = resp.text.lower()
+            if "thinking" in low or "reasoning" in low:
+                payload.pop("reasoning_effort", None)
+                resp = httpx.post(
+                    self.OPENAI_COMPAT_URL,
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                    timeout=timeout,
+                )
+            if resp.status_code == 400 and "json" in resp.text.lower():
+                payload.pop("response_format", None)
+                payload.pop("reasoning_effort", None)
+                resp = httpx.post(
+                    self.OPENAI_COMPAT_URL,
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                    timeout=timeout,
+                )
         resp.raise_for_status()
         data = resp.json()
-        return str(((data.get("choices") or [{}])[0].get("message") or {}).get("content", "")).strip()
+        raw_content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content")
+        return str(raw_content or "").strip()
 
     def _call_single_audio_model(
         self,
@@ -216,19 +254,22 @@ class GeminiAudioTranscriber:
         audio_b64: str,
         json_mode: bool = True,
     ) -> str:
+        timeout = self._timeout_for_model(model_id, json_mode=json_mode)
         prefer_native = self.api_key.startswith("AIza")
         if prefer_native:
             try:
-                return self._call_native_audio(model_id, prompt, audio_b64, json_mode=json_mode)
+                return self._call_native_audio(model_id, prompt, audio_b64, json_mode=json_mode, timeout=timeout)
             except httpx.HTTPStatusError as exc:
-                if exc.response.status_code in (400, 401, 403):
-                    return self._call_openai_compat_audio(model_id, prompt, audio_b64, json_mode=json_mode)
+                if exc.response.status_code == 401:
+                    return self._call_openai_compat_audio(
+                        model_id, prompt, audio_b64, json_mode=json_mode, timeout=timeout
+                    )
                 raise
         try:
-            return self._call_openai_compat_audio(model_id, prompt, audio_b64, json_mode=json_mode)
+            return self._call_openai_compat_audio(model_id, prompt, audio_b64, json_mode=json_mode, timeout=timeout)
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in (400, 401, 403):
-                return self._call_native_audio(model_id, prompt, audio_b64, json_mode=json_mode)
+            if exc.response.status_code == 401:
+                return self._call_native_audio(model_id, prompt, audio_b64, json_mode=json_mode, timeout=timeout)
             raise
 
     def _request_audio_cascade(

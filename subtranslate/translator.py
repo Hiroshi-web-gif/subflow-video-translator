@@ -99,9 +99,30 @@ class TranslationCache:
             )
 
 
-def _apply_glossary_post(text: str, glossary: dict[str, str]) -> str:
-    """Replace any preserved untranslated glossary terms in target output."""
-    out = text
+_DECOMPOSED_SARA_AM_TONE_RE = re.compile(r"\u0e4d([\u0e48-\u0e4b])\u0e32")
+_MISORDERED_SARA_AM_TONE_RE = re.compile(r"\u0e33([\u0e48-\u0e4b])")
+_DUP_THAI_COMBINING_RE = re.compile(r"([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])\1+")
+
+
+def normalize_thai_text(text: str) -> str:
+    """Normalize Thai Sara Am (ำ) decomposition and combining mark order to prevent dotted-circle font bugs."""
+    if not text:
+        return ""
+    out = text.replace("\u200b", "")
+    # Fix Nikhahit + Tone + Sara Aa -> Tone + Sara Am
+    out = _DECOMPOSED_SARA_AM_TONE_RE.sub("\\1\u0e33", out)
+    # Fix Nikhahit + Sara Aa -> Sara Am (common NLLB-200 tokenization artifact, e.g. แม่นยํา -> แม่นยำ)
+    out = out.replace("\u0e4d\u0e32", "\u0e33")
+    # Fix Sara Am + Tone -> Tone + Sara Am
+    out = _MISORDERED_SARA_AM_TONE_RE.sub("\\1\u0e33", out)
+    # Deduplicate accidental repeated identical combining marks
+    out = _DUP_THAI_COMBINING_RE.sub(r"\1", out)
+    return re.sub(r"[ \t]+", " ", out).strip()
+
+
+def _apply_glossary_post(text: str, glossary: dict[str, str], tgt_lang: str = "th") -> str:
+    """Replace any preserved untranslated glossary terms and normalize Thai orthography."""
+    out = text or ""
     for src_term, tgt_term in sorted(glossary.items(), key=lambda kv: -len(kv[0])):
         s = src_term.strip()
         t = tgt_term.strip()
@@ -109,6 +130,8 @@ def _apply_glossary_post(text: str, glossary: dict[str, str]) -> str:
             continue
         pattern = re.compile(re.escape(s), re.IGNORECASE)
         out = pattern.sub(t, out)
+    if tgt_lang in ("th", "tha_Thai") or any("\u0e00" <= ch <= "\u0e7f" for ch in out):
+        out = normalize_thai_text(out)
     return out
 
 
@@ -242,53 +265,48 @@ class NLLB200CT2Translator:
 
 GEMINI_ENGINES = {"gemini-auto", "gemini-free-auto", "gemini-3.5-flash-lite"}
 
-# Complete ordered cascade: Paid Flagship/Pro -> High-IQ Flash -> Free Flash-Lite -> Legacy 2.5 -> Gemma 4
+# Complete ordered cascade: Paid Flagship/Pro -> Fast High-IQ Flash -> High-Quota Free Flash-Lite -> Gemma 4
 GEMINI_ALL_MODELS: tuple[str, ...] = (
-    # Tier 1: Flagship / Pro (Paid tier — highest literary Thai quality; instant skip on 429/403 for free keys)
+    # Tier 1: Flagship / Pro (Paid tier — highest literary Thai quality; instant 0.1s skip on 429 for free keys)
     "gemini-4-neon",
     "gemini-4-carbon",
-    "gemini-4-helium",
     "gemini-3.1-pro-preview",
-    "gemini-4-argon",
-    # Tier 2: High-Intelligence Flash (Free + Paid — strong Thai drama/dialogue nuance)
+    # Tier 2: Fast High-Intelligence Flash (Free + Paid — strong Thai drama/dialogue nuance & low latency)
     "gemini-4-hydrogen",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.7-flash",
     "gemini-3-flash-preview",
-    # Tier 3: High-Quota Free Flash-Lite (500 RPD / 15 RPM)
+    # Tier 3: High-Quota Free Flash-Lite (500 RPD / 15 RPM — sub-second response)
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-flash-latest",
     "gemini-flash-lite-latest",
-    # Tier 4: Legacy 2.5 (available for existing projects; instant 404 skip on new projects)
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    # Tier 4: Extended Reasoning Flash & Pro-Lite backups
+    "gemini-4-helium",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-flash-latest",
     # Tier 5: Open Gemma 4 Instruct (separate free quota pool)
     "gemma-4-31b-it",
     "gemma-4-26b-a4b-it",
 )
 
 GEMINI_FREE_FIRST_MODELS: tuple[str, ...] = (
-    "gemini-4-helium",
     "gemini-4-hydrogen",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
+    "gemini-3-flash-preview",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-3.7-flash",
-    "gemini-3-flash-preview",
-    "gemini-flash-latest",
     "gemini-flash-lite-latest",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-4-helium",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-flash-latest",
     "gemma-4-31b-it",
     "gemma-4-26b-a4b-it",
     "gemini-4-neon",
     "gemini-4-carbon",
     "gemini-3.1-pro-preview",
-    "gemini-2.5-pro",
 )
 
 # Per-model cooldown tracker: model_id -> (monotonic_until, reason)
@@ -376,8 +394,10 @@ def check_gemini_available(explicit_key: str = "") -> dict[str, object]:
 
 
 def _extract_json_object(raw_text: str) -> dict[str, object]:
-    """Robustly parse JSON object even if wrapped in markdown fences or preamble text."""
-    cleaned = (raw_text or "").strip()
+    """Robustly parse JSON object/array even if wrapped in markdown fences or preamble text."""
+    cleaned = str(raw_text or "").strip()
+    if not cleaned:
+        raise ValueError("Empty JSON translation response")
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -388,11 +408,23 @@ def _extract_json_object(raw_text: str) -> dict[str, object]:
         if isinstance(obj, list):
             return {"items": obj}
     except json.JSONDecodeError:
-        m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
-        if m:
-            obj = json.loads(m.group(0))
-            if isinstance(obj, dict):
-                return obj
+        # Try object extraction first, then array extraction
+        m_obj = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if m_obj:
+            try:
+                obj = json.loads(m_obj.group(0))
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                pass
+        m_arr = re.search(r"\[.*\]", cleaned, flags=re.DOTALL)
+        if m_arr:
+            try:
+                arr = json.loads(m_arr.group(0))
+                if isinstance(arr, list):
+                    return {"items": arr}
+            except json.JSONDecodeError:
+                pass
     raise ValueError(f"Could not parse JSON translation response: {cleaned[:200]!r}")
 
 
@@ -420,6 +452,14 @@ class GeminiCascadeTranslator:
         self.models_used: list[str] = []
         self.story_context: dict[str, object] = {}
 
+    def _timeout_for_call(self, model_id: str, payload_chars: int) -> float:
+        base = 12.0 if payload_chars < 1800 else 22.0
+        if model_id.startswith("gemma-"):
+            return min(15.0, base)
+        if "flash-lite" in model_id or "3-flash-preview" in model_id:
+            return base + 4.0
+        return base
+
     def _call_native_rest(self, model_id: str, system_prompt: str, user_json: str, timeout: float) -> dict[str, object]:
         url = f"{self.NATIVE_BASE_URL}/{model_id}:generateContent"
         is_gemma = model_id.startswith("gemma-")
@@ -431,7 +471,7 @@ class GeminiCascadeTranslator:
             }
         else:
             gen_cfg: dict[str, object] = {"responseMimeType": "application/json"}
-            if "flash-lite" in model_id or "helium" in model_id:
+            if "flash" in model_id or "helium" in model_id or "hydrogen" in model_id:
                 gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
             payload = {
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
@@ -445,23 +485,33 @@ class GeminiCascadeTranslator:
             json=payload,
             timeout=timeout,
         )
-        if resp.status_code == 400 and ("thinking" in resp.text.lower() or "json" in resp.text.lower()):
-            payload["generationConfig"] = {"responseMimeType": "application/json"}
-            resp = httpx.post(
-                url,
-                headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-                json=payload,
-                timeout=timeout,
-            )
+        if resp.status_code == 400 and not is_gemma:
+            low = resp.text.lower()
+            if "thinking" in low:
+                payload["generationConfig"] = {"responseMimeType": "application/json"}
+                resp = httpx.post(
+                    url,
+                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=timeout,
+                )
+            if resp.status_code == 400 and "json" in resp.text.lower():
+                payload.pop("generationConfig", None)
+                resp = httpx.post(
+                    url,
+                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=timeout,
+                )
         resp.raise_for_status()
         data = resp.json()
         candidates = data.get("candidates") or []
         if not candidates:
             raise RuntimeError(f"Gemini {model_id} returned no candidates")
         parts = (candidates[0].get("content") or {}).get("parts") or []
-        text_chunks = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
+        text_chunks = [str(p.get("text") or "") for p in parts if not p.get("thought") and p.get("text")]
         if not text_chunks and parts:
-            text_chunks = [parts[-1].get("text", "")]
+            text_chunks = [str(parts[-1].get("text") or "")]
         return _extract_json_object("\n".join(text_chunks))
 
     def _call_openai_compat_bearer(
@@ -482,6 +532,8 @@ class GeminiCascadeTranslator:
                     {"role": "user", "content": user_json},
                 ],
             }
+            if "flash" in model_id or "helium" in model_id or "hydrogen" in model_id:
+                payload["reasoning_effort"] = "low"
 
         resp = httpx.post(
             self.OPENAI_COMPAT_URL,
@@ -492,36 +544,50 @@ class GeminiCascadeTranslator:
             json=payload,
             timeout=timeout,
         )
-        if resp.status_code == 400 and "response_format" in resp.text.lower():
-            payload.pop("response_format", None)
-            resp = httpx.post(
-                self.OPENAI_COMPAT_URL,
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=timeout,
-            )
+        if resp.status_code == 400 and not is_gemma:
+            low = resp.text.lower()
+            if "thinking" in low or "reasoning" in low:
+                payload.pop("reasoning_effort", None)
+                resp = httpx.post(
+                    self.OPENAI_COMPAT_URL,
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                    timeout=timeout,
+                )
+            if resp.status_code == 400 and ("response_format" in resp.text.lower() or "json" in resp.text.lower()):
+                payload.pop("response_format", None)
+                payload.pop("reasoning_effort", None)
+                resp = httpx.post(
+                    self.OPENAI_COMPAT_URL,
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                    timeout=timeout,
+                )
         resp.raise_for_status()
         data = resp.json()
-        content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "{}")
-        return _extract_json_object(content)
+        raw_content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content")
+        return _extract_json_object(str(raw_content or "{}"))
 
     def _call_single_model(self, model_id: str, system_prompt: str, user_json: str) -> dict[str, object]:
-        timeout = 18.0 if model_id.startswith("gemma-") else 28.0
+        timeout = self._timeout_for_call(model_id, len(system_prompt) + len(user_json))
         prefer_native = self.api_key.startswith("AIza")
         if prefer_native:
             try:
                 return self._call_native_rest(model_id, system_prompt, user_json, timeout=timeout)
             except httpx.HTTPStatusError as exc:
-                if exc.response.status_code in (400, 401, 403):
+                if exc.response.status_code == 401:
                     return self._call_openai_compat_bearer(model_id, system_prompt, user_json, timeout=timeout)
                 raise
         try:
             return self._call_openai_compat_bearer(model_id, system_prompt, user_json, timeout=timeout)
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in (400, 401, 403):
+            if exc.response.status_code == 401:
                 return self._call_native_rest(model_id, system_prompt, user_json, timeout=timeout)
             raise
 
@@ -681,25 +747,143 @@ class GeminiCascadeTranslator:
             'Return ONLY JSON: {"items": [{"id": 0, "draft": "...", "polished": "..."}]}'
         )
 
-    def _extract_item_map(self, parsed: dict[str, object], keys: tuple[str, ...]) -> dict[int, str]:
+    def _extract_item_map(
+        self,
+        parsed: dict[str, object],
+        keys: tuple[str, ...],
+        expected_count: int | None = None,
+    ) -> dict[int, str]:
         mapping: dict[int, str] = {}
         raw_items = parsed.get("items")
         if not isinstance(raw_items, list):
-            return mapping
-        for item in raw_items:
-            if not isinstance(item, dict) or "id" not in item:
-                continue
-            val = ""
-            for k in keys:
-                if item.get(k):
-                    val = str(item[k]).strip()
+            for alt_list_key in ("translations", "subtitles", "results", "data", "lines"):
+                if isinstance(parsed.get(alt_list_key), list):
+                    raw_items = parsed[alt_list_key]
                     break
-            if val:
+        if not isinstance(raw_items, list):
+            return mapping
+
+        all_keys = tuple(
+            dict.fromkeys(
+                list(keys)
+                + ["polished", "translation", "translated_text", "thai", "draft", "text", "result", "value"]
+            )
+        )
+        allow_positional = expected_count is not None and len(raw_items) == expected_count
+
+        for pos_idx, item in enumerate(raw_items):
+            if isinstance(item, str) and allow_positional:
+                s_val = item.strip()
+                if s_val:
+                    mapping[pos_idx] = s_val
+                continue
+            if not isinstance(item, dict):
+                continue
+
+            val = ""
+            orig_ref = str(item.get("orig") or item.get("source") or "").strip()
+            for k in all_keys:
+                cand_raw = item.get(k)
+                if cand_raw is None or isinstance(cand_raw, (dict, list)):
+                    continue
+                cand_str = str(cand_raw).strip()
+                if not cand_str:
+                    continue
+                # Avoid accidentally picking an echoed source field if another field exists
+                if k == "text" and orig_ref and cand_str == orig_ref:
+                    continue
+                val = cand_str
+                break
+
+            if not val:
+                continue
+
+            if "id" in item:
                 try:
-                    mapping[int(item["id"])] = val
+                    raw_id = str(item["id"]).strip().lstrip("#")
+                    mapping[int(raw_id)] = val
+                    continue
                 except (TypeError, ValueError):
                     pass
+            if allow_positional and pos_idx not in mapping:
+                mapping[pos_idx] = val
+
+        # Recover when a model numbered items 1..N instead of 0..N-1
+        if (
+            expected_count is not None
+            and expected_count >= 1
+            and 0 not in mapping
+            and expected_count in mapping
+            and all(1 <= k <= expected_count for k in mapping.keys())
+        ):
+            mapping = {k - 1: v for k, v in mapping.items()}
+
         return mapping
+
+    @staticmethod
+    def _looks_untranslated(orig: str, cand: str, tgt_lang: str) -> bool:
+        o = (orig or "").strip()
+        c = (cand or "").strip()
+        if not c:
+            return bool(o)
+        if tgt_lang in ("th", "tha_Thai"):
+            has_thai = any("\u0e00" <= ch <= "\u0e7f" for ch in c)
+            if has_thai:
+                return False
+            # Allow short proper nouns/acronyms/numbers (<= 3 letters), flag real sentences left in EN/CJK
+            foreign_letters = sum(
+                ch.isalpha()
+                or ("\u4e00" <= ch <= "\u9fff")
+                or ("\u3040" <= ch <= "\u30ff")
+                or ("\uac00" <= ch <= "\ud7af")
+                for ch in o
+            )
+            return c == o and foreign_letters >= 4
+        return False
+
+    def _recover_missed_lines(
+        self,
+        originals: list[str],
+        candidates: list[str],
+        src_lang: str,
+        tgt_lang: str,
+        glossary: dict[str, str] | None,
+    ) -> list[str]:
+        missed_indices = [
+            i for i, (o, c) in enumerate(zip(originals, candidates)) if self._looks_untranslated(o, c, tgt_lang)
+        ]
+        if not missed_indices or len(missed_indices) > 20:
+            return candidates
+
+        retry_items = [{"id": idx, "text": originals[idx]} for idx in missed_indices]
+        payload = {
+            "source_language": src_lang,
+            "story_context": self.story_context or {"tone": "ภาษาพูดไทยธรรมชาติ กระชับ"},
+            "items": retry_items,
+        }
+        try:
+            parsed, _ = self._request_with_cascade(
+                self._build_batch_draft_and_polish_prompt(tgt_lang, glossary),
+                json.dumps(payload, ensure_ascii=False),
+            )
+            fix_map = self._extract_item_map(parsed, ("polished", "translation", "draft"), expected_count=None)
+            # Also check positional 0..len(missed)-1 if model renumbered retry items
+            if not any(idx in fix_map for idx in missed_indices):
+                pos_map = self._extract_item_map(
+                    parsed, ("polished", "translation", "draft"), expected_count=len(missed_indices)
+                )
+                for pos, orig_idx in enumerate(missed_indices):
+                    if pos in pos_map:
+                        fix_map[orig_idx] = pos_map[pos]
+
+            fixed = list(candidates)
+            for idx in missed_indices:
+                if idx in fix_map and fix_map[idx].strip():
+                    fixed[idx] = fix_map[idx].strip()
+            return fixed
+        except Exception as exc:
+            logger.debug("Missed-line recovery skipped: %s", exc)
+            return candidates
 
     def translate_texts(
         self,
@@ -735,7 +919,7 @@ class GeminiCascadeTranslator:
                 json.dumps(payload, ensure_ascii=False),
                 status_cb=lambda m: _emit(0.45, m),
             )
-            mapping = self._extract_item_map(parsed, ("polished", "translation", "draft"))
+            mapping = self._extract_item_map(parsed, ("polished", "translation", "draft"), expected_count=1)
             _emit(0.95, f"เกลาคำแปลเสร็จแล้ว (โมเดล: {used_m})")
             return [mapping.get(0, texts[0])]
 
@@ -767,7 +951,7 @@ class GeminiCascadeTranslator:
                         if ks and vs and ks not in merged_glossary:
                             merged_glossary[ks] = vs
 
-            draft_map = self._extract_item_map(p1_parsed, ("draft", "translation", "polished"))
+            draft_map = self._extract_item_map(p1_parsed, ("draft", "translation", "polished"), expected_count=n)
             drafts = [draft_map.get(i, texts[i]) for i in range(n)]
 
             _emit(0.55, f"ขั้นที่ 2/2: กำลังเกลาสำนวนซับภาษาไทยให้สละสลวยทั้งคลิป (อ่านบริบทแล้วโดย {m1})...")
@@ -780,17 +964,21 @@ class GeminiCascadeTranslator:
                 "items": polish_items,
             }
             try:
-                p2_parsed, m2 = self._request_with_cascade(
+                p2_parsed, _m2 = self._request_with_cascade(
                     self._build_polish_prompt(tgt_lang, merged_glossary),
                     json.dumps(p2_payload, ensure_ascii=False),
                     status_cb=lambda m: _emit(0.70, m),
                 )
-                polish_map = self._extract_item_map(p2_parsed, ("polished", "translation", "draft"))
+                polish_map = self._extract_item_map(
+                    p2_parsed, ("polished", "translation", "draft"), expected_count=n
+                )
+                polished = [polish_map.get(i, drafts[i]) for i in range(n)]
+                polished = self._recover_missed_lines(texts, polished, src_lang, tgt_lang, merged_glossary)
                 _emit(0.96, f"เกลาสำนวนทั้งคลิปสำเร็จ! (โมเดลที่ใช้: {', '.join(self.models_used)})")
-                return [polish_map.get(i, drafts[i]) for i in range(n)]
+                return polished
             except Exception as exc:
                 logger.warning("Pass 2 polishing skipped (%s); using Pass 1 contextual drafts.", exc)
-                return drafts
+                return self._recover_missed_lines(texts, drafts, src_lang, tgt_lang, merged_glossary)
 
         # Case C: Long video (> 60 lines)
         # Pass 1: Read ENTIRE transcript to build unified story_context + pronoun sheet + auto_glossary
@@ -850,9 +1038,12 @@ class GeminiCascadeTranslator:
                 json.dumps(payload, ensure_ascii=False),
                 status_cb=lambda m, f=frac: _emit(f, m),
             )
-            mapping = self._extract_item_map(parsed, ("polished", "translation", "draft"))
-            for offset, orig in enumerate(chunk):
-                results.append(mapping.get(offset, orig))
+            mapping = self._extract_item_map(
+                parsed, ("polished", "translation", "draft"), expected_count=len(chunk)
+            )
+            chunk_out = [mapping.get(offset, orig) for offset, orig in enumerate(chunk)]
+            chunk_out = self._recover_missed_lines(chunk, chunk_out, src_lang, tgt_lang, merged_glossary)
+            results.extend(chunk_out)
 
         _emit(0.98, f"เกลาสำนวนครบ {n} บรรทัด! (โมเดลที่ใช้: {', '.join(self.models_used)})")
         return results
@@ -917,12 +1108,12 @@ class OllamaTranslator:
                 timeout=90.0,
             )
             resp.raise_for_status()
-            content = resp.json().get("message", {}).get("content", "{}")
-            parsed = json.loads(content)
+            content = resp.json().get("message", {}).get("content") or "{}"
+            parsed = _extract_json_object(content)
             mapping = {
-                int(item["id"]): str(item["translation"]).strip()
+                int(item["id"]): str(item.get("translation") or item.get("text") or "").strip()
                 for item in parsed.get("items", [])
-                if "id" in item and "translation" in item
+                if isinstance(item, dict) and "id" in item and (item.get("translation") or item.get("text"))
             }
             for idx, orig in enumerate(chunk):
                 results.append(mapping.get(idx, orig))
@@ -943,6 +1134,7 @@ class SubtitleTranslator:
         options: ProcessOptions,
         progress_cb: ProgressCallback | None = None,
         use_cache: bool = True,
+        context_hint: dict[str, object] | None = None,
     ) -> list[SubtitleSegment]:
         self.last_models_used = []
         self.last_story_summary = ""
@@ -965,7 +1157,7 @@ class SubtitleTranslator:
             clip_digest = hashlib.sha256(
                 "\n".join(s.text.strip() for s in segments).encode("utf-8")
             ).hexdigest()[:10]
-            model_id = f"{engine}:{(options.gemini_model or 'auto').strip()}:v2polish:{clip_digest}"
+            model_id = f"{engine}:{(options.gemini_model or 'auto').strip()}:v3polish:{clip_digest}"
         elif engine == "ollama":
             model_id = options.ollama_model
         else:
@@ -994,14 +1186,14 @@ class SubtitleTranslator:
             src_flores = to_flores_code(seg_lang, sample_text=src_text)
 
             if src_flores == tgt_flores:
-                seg.translated_text = _apply_glossary_post(src_text, options.glossary)
+                seg.translated_text = _apply_glossary_post(src_text, options.glossary, tgt_lang=tgt_norm)
                 continue
 
             c_key = self.cache.make_key(engine, model_id, src_flores, tgt_flores, src_text, g_hash)
             if use_cache:
                 cached = self.cache.get(c_key)
                 if cached is not None:
-                    seg.translated_text = cached
+                    seg.translated_text = _apply_glossary_post(cached, options.glossary, tgt_lang=tgt_norm)
                     continue
 
             ts_label = f"{seg.start:.1f}-{seg.end:.1f}s"
@@ -1018,6 +1210,20 @@ class SubtitleTranslator:
                     api_key=options.gemini_api_key,
                     engine=engine,
                 )
+                if context_hint:
+                    gem.story_context = dict(context_hint)
+                elif total_pending < len(updated):
+                    # Provide surrounding already-translated lines as story context for partial/edited re-runs
+                    sample_neighbors = [
+                        {"orig": s.text, "thai": s.translated_text}
+                        for s in updated[:20]
+                        if s.translated_text and s.translated_text != s.text
+                    ]
+                    if sample_neighbors:
+                        gem.story_context = {
+                            "tone": "ให้สอดคล้องกับสรรพนามและสำนวนของบรรทัดอื่นในคลิปเดียวกัน",
+                            "existing_clip_lines": sample_neighbors[:10],
+                        }
                 texts_all = [it[1] for it in pending_ordered]
                 ts_all = [it[4] for it in pending_ordered]
                 src_summary = ",".join(sorted({it[3] for it in pending_ordered}))
@@ -1036,7 +1242,7 @@ class SubtitleTranslator:
                     self.last_story_summary = f"{genre}: {summary}".strip(": ")
 
                 for (seg_idx, src_text, c_key, src_flores, _), tr_text in zip(pending_ordered, translated_all):
-                    final_tr = _apply_glossary_post(tr_text, options.glossary).strip()
+                    final_tr = _apply_glossary_post(tr_text, options.glossary, tgt_lang=tgt_norm).strip()
                     updated[seg_idx].translated_text = final_tr
                     cache_rows.append((c_key, engine, src_flores, tgt_flores, src_text, final_tr))
             except Exception as exc:
@@ -1056,7 +1262,7 @@ class SubtitleTranslator:
                     texts = [it[1] for it in items]
                     translated_list = nllb.translate_texts(texts, src_flores=src_flores, tgt_flores=tgt_flores)
                     for (seg_idx, src_text, _), tr_text in zip(items, translated_list):
-                        final_tr = _apply_glossary_post(tr_text, options.glossary).strip()
+                        final_tr = _apply_glossary_post(tr_text, options.glossary, tgt_lang=tgt_norm).strip()
                         updated[seg_idx].translated_text = final_tr
         elif engine in NLLB_REPOS:
             self.last_models_used = [engine]
@@ -1065,7 +1271,7 @@ class SubtitleTranslator:
                 texts = [it[1] for it in items]
                 translated_list = nllb.translate_texts(texts, src_flores=src_flores, tgt_flores=tgt_flores)
                 for (seg_idx, src_text, c_key), tr_text in zip(items, translated_list):
-                    final_tr = _apply_glossary_post(tr_text, options.glossary).strip()
+                    final_tr = _apply_glossary_post(tr_text, options.glossary, tgt_lang=tgt_norm).strip()
                     updated[seg_idx].translated_text = final_tr
                     cache_rows.append((c_key, engine, src_flores, tgt_flores, src_text, final_tr))
                     done_pending += 1
@@ -1088,7 +1294,7 @@ class SubtitleTranslator:
                     glossary=options.glossary,
                 )
                 for (seg_idx, src_text, c_key), tr_text in zip(items, translated_list):
-                    final_tr = _apply_glossary_post(tr_text, options.glossary).strip()
+                    final_tr = _apply_glossary_post(tr_text, options.glossary, tgt_lang=tgt_norm).strip()
                     updated[seg_idx].translated_text = final_tr
                     cache_rows.append((c_key, engine, src_flores, tgt_flores, src_text, final_tr))
                     done_pending += 1

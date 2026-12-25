@@ -193,6 +193,16 @@ def _prepare_for_tesseract(crop_bgr: np.ndarray) -> np.ndarray:
 def _clean_ocr_text(text: str) -> str:
     txt = (text or "").replace("\r", " ").replace("\n", " ")
     txt = re.sub(r"\s+", " ", txt).strip()
+    # Reject pure punctuation/symbol noise artifacts (e.g. "|", "_", "--", "...")
+    if txt and not any(
+        ch.isalnum()
+        or ("\u0e00" <= ch <= "\u0e7f")
+        or ("\u4e00" <= ch <= "\u9fff")
+        or ("\u3040" <= ch <= "\u30ff")
+        or ("\uac00" <= ch <= "\ud7af")
+        for ch in txt
+    ):
+        return ""
     return txt
 
 
@@ -462,7 +472,8 @@ class HardsubOCRExtractor:
                         det_lang = (
                             detect_text_language(text, hint=options.source_lang) if text else ""
                         )
-                        change_points.append((frame_idx, prev_sig if prev_sig is not None else sig))
+                        if prev_sig is not None:
+                            change_points.append((frame_idx, prev_sig))
 
                         if prev_idx >= 0 and active_text:
                             sampled_states.append(

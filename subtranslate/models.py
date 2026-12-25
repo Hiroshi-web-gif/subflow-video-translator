@@ -18,7 +18,7 @@ TranslatorEngine = Literal[
     "ollama",
     "none",
 ]
-WhisperModelSize = Literal["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
+WhisperModelSize = Literal["auto", "tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
 ExportVariant = Literal["translated", "bilingual", "original"]
 
 
@@ -118,6 +118,7 @@ class SubtitleProject(BaseModel):
     segments: list[SubtitleSegment] = Field(default_factory=list)
     options: ProcessOptions = Field(default_factory=ProcessOptions)
     burned_video_path: str | None = None
+    speech_model_used: str = ""
     translator_model_used: str = ""
     story_summary: str = ""
     created_at: str = ""

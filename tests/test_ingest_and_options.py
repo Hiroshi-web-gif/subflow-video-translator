@@ -487,6 +487,175 @@ def test_quiet_raspy_vocal_enhancement_and_gap_rescue(tmp_path: Path) -> None:
         )
 
 
+def test_thai_syllable_wrapping_sara_am_and_portrait_9x16_no_clipping(tmp_path: Path) -> None:
+    import subprocess
+    import cv2
+    from subtranslate.exporter import burn_subtitles_to_video
+    from subtranslate.segmenter import visual_text_len, wrap_subtitle_lines
+    from subtranslate.translator import normalize_thai_text
+
+    # 1. Decomposed NLLB Sara Am (\u0e4d\u0e32) and misordered tone+Sara Am must normalize cleanly
+    broken_thai = "ทุกเส้นเวลาถูกจับได้อย่างแม่นย\u0e4d\u0e32 โดยไม่มีขีดจ\u0e4d\u0e32กัด น\u0e33\u0e49"
+    clean_thai = normalize_thai_text(broken_thai)
+    assert "\u0e4d\u0e32" not in clean_thai
+    assert "แม่นยำ" in clean_thai
+    assert "ขีดจำกัด" in clean_thai
+    assert "น้ำ" in clean_thai
+
+    # 2. Thai syllable-safe wrapper must wrap long space-free Thai without breaking clusters
+    long_line = "เธอแกล้งทำเป็นไม่รู้เรื่องไปทำไมกันแน่ทั้งที่รู้อยู่แก่ใจทุกอย่างตั้งแต่สามปีก่อน"
+    wrapped = wrap_subtitle_lines(long_line, max_visual_chars=26)
+    w_lines = wrapped.splitlines()
+    assert len(w_lines) >= 2
+    assert "".join(w_lines) == long_line
+    for ln in w_lines:
+        assert visual_text_len(ln) <= 30
+        assert not ln.startswith(("\u0e31", "\u0e32", "\u0e33", "\u0e48", "\u0e49", "\u0e4c"))
+        assert not ln.endswith(("\u0e40", "\u0e41", "\u0e42", "\u0e43", "\u0e44"))
+
+    # 3. Burn onto 720x1280 vertical 9:16 video (.mov input -> .mp4 output) and prove ZERO edge clipping!
+    src_mov = tmp_path / "iphone_portrait.mov"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=darkblue:s=720x1280:d=1.6",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            str(src_mov),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    proj = SubtitleProject(
+        project_id="wrap916",
+        video_filename="iphone_portrait.mov",
+        video_path=str(src_mov),
+        width=720,
+        height=1280,
+        segments=[SubtitleSegment(id=1, start=0.1, end=1.5, text="orig", translated_text=long_line)],
+    )
+    out_mp4 = tmp_path / "burned_portrait.mp4"
+    burn_subtitles_to_video(src_mov, proj, out_mp4, variant="translated", opaque_box=True)
+    cap = cv2.VideoCapture(str(out_mp4))
+    cap.set(cv2.CAP_PROP_POS_MSEC, 700)
+    ok, frame = cap.read()
+    cap.release()
+    assert ok and frame is not None
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    white_cols = [x for x in range(720) if gray[850:1275, x].max() > 215]
+    assert white_cols, "Expected white subtitle pixels to be rendered"
+    assert min(white_cols) >= 24, f"Left subtitle edge clipped at x={min(white_cols)}"
+    assert max(white_cols) <= 696, f"Right subtitle edge clipped at x={max(white_cols)}"
+
+
+def test_gemini_json_key_variants_1based_ids_and_missed_line_recovery() -> None:
+    from subtranslate.translator import GeminiCascadeTranslator, _extract_json_object
+
+    # Array top-level + 'text' field (real gemini-3.1-flash-lite response format) + 1-based IDs
+    raw_arr = '[{"id": 1, "text": "ประโยคแรก"}, {"id": 2, "text": "ประโยคสอง"}]'
+    parsed = _extract_json_object(raw_arr)
+    gem = GeminiCascadeTranslator(api_key="AIzaDummyKey", model_chain=["mock-m"])
+    mapped = gem._extract_item_map(parsed, ("polished", "translation", "draft"), expected_count=2)
+    assert mapped == {0: "ประโยคแรก", 1: "ประโยคสอง"}
+
+    # Missed foreign line detection & targeted recovery
+    calls = {"n": 0}
+
+    def fake_single(model_id: str, sys_p: str, usr_j: str) -> dict[str, object]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # First pass omitted item 1!
+            return {"story_context": {"genre": "Drama", "summary": "Test"}, "items": [{"id": 0, "draft": "สวัสดี"}]}
+        if calls["n"] == 2:
+            # Polish pass also omitted item 1!
+            return {"items": [{"id": 0, "polished": "สวัสดีครับ"}]}
+        # Targeted missed-line recovery translates item 1!
+        return {"items": [{"id": 1, "polished": "คุณรู้ความจริงดีที่สุด"}]}
+
+    gem._call_single_model = fake_single  # type: ignore[method-assign]
+    res = gem.translate_texts(["Hello", "You know the truth best."], src_lang="en", tgt_lang="th")
+    assert res == ["สวัสดีครับ", "คุณรู้ความจริงดีที่สุด"]
+
+
+def test_noise_gated_vocal_filter_rejects_room_hiss_and_prevents_orphan_echo(tmp_path: Path) -> None:
+    import subprocess
+    from subtranslate.models import ProcessOptions
+    from subtranslate.speech_extractor import (
+        SpeechExtractor,
+        _load_wav_float32,
+        extract_audio_wav,
+        find_energetic_uncovered_gaps,
+    )
+
+    demo_mp4 = Path(__file__).resolve().parent.parent / "data" / "demo" / "demo_multilingual.mp4"
+    assert demo_mp4.exists()
+
+    # 18s clip: 0-4s speech, 4-11s pure low room hiss (no speech), 11-15s quiet speech (-24dB), 15-18s room hiss
+    clip = tmp_path / "room_hiss_clip.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(demo_mp4),
+            "-filter_complex",
+            (
+                "[0:a]atrim=0:4,asetpts=PTS-STARTPTS[a1];"
+                "anoisesrc=color=pink:amplitude=0.002:d=7[s1];"
+                "[0:a]atrim=4.2:8.45,asetpts=PTS-STARTPTS,volume=0.06[a2];"
+                "anoisesrc=color=pink:amplitude=0.002:d=3[s2];"
+                "[a1][s1][a2][s2]concat=n=4:v=0:a=1[afull]"
+            ),
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=640x360:d=18",
+            "-map",
+            "1:v",
+            "-map",
+            "[afull]",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac",
+            str(clip),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    wav = tmp_path / "enh.wav"
+    extract_audio_wav(clip, wav, vocal_enhance=True)
+    arr = _load_wav_float32(wav)
+
+    # Pure room hiss region (4.2..10.8s) must NOT be flagged as a speech island, while 11.2..15.2s MUST be localized!
+    gaps = find_energetic_uncovered_gaps([SubtitleSegment(id=1, start=0.2, end=3.9, text="intro")], arr)
+    assert not any(g[1] <= 10.5 for g in gaps), f"Pure room hiss falsely flagged as speech gap: {gaps}"
+    assert any(10.8 <= g[0] <= 12.5 and g[1] >= 13.5 for g in gaps), f"Quiet speech island not localized: {gaps}"
+
+    # Full extraction must recover the complete quiet sentence ("...without any API quota") with no 'video.' echo or 'API' 1-word stub
+    segs, _ = SpeechExtractor().extract(
+        clip,
+        ProcessOptions(mode="speech", speech_engine="whisper", whisper_model="base", vocal_enhance=True),
+    )
+    texts = [s.text.strip() for s in segs]
+    joined = " ".join(texts).lower()
+    assert "quota" in joined, f"Expected full quiet sentence including 'quota', got: {texts}"
+    assert not any(t.lower().strip(".") in ("video", "api") for t in texts), f"Found boundary echo or 1-word stub: {texts}"
+
+
+
 
 
 

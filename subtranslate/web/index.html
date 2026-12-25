@@ -172,6 +172,8 @@
               </div>
             </div>
 
+            <div class="ai-context-banner" id="aiContextBanner" hidden></div>
+
             <div class="subtitle-list" id="subtitleList">
               <div class="empty-list" id="emptySubList">
                 ยังไม่มีข้อมูลซับไตเติล — เลือกโหมดและกด <strong>“เริ่มจับเวลาและแปลเป็นไทย”</strong> ทางขวา
@@ -218,11 +220,12 @@
           <div class="field">
             <label for="whisperModelSelect">ขนาดโมเดล Whisper (ออฟไลน์)</label>
             <select id="whisperModelSelect">
+              <option value="auto" selected>⚡ Auto — เลือกอัตโนมัติ (Large-v3-Turbo บน GPU / Base บน CPU)</option>
               <option value="tiny">Tiny — เร็วที่สุด (ทดสอบไว)</option>
-              <option value="base" selected>Base — สมดุล แนะนำสำหรับเครื่องทั่วไป</option>
+              <option value="base">Base — สมดุล แนะนำสำหรับ CPU ทั่วไป</option>
               <option value="small">Small — แม่นยำสูงขึ้น</option>
               <option value="medium">Medium — คุณภาพสูง (RAM/GPU)</option>
-              <option value="large-v3-turbo">⚡ Large-v3-Turbo — แม่นระดับสูงสุด+เร็ว (แนะนำบน T4 GPU)</option>
+              <option value="large-v3-turbo">Large-v3-Turbo — แม่นระดับสูงสุด+เร็ว (แนะนำบน T4 GPU)</option>
               <option value="large-v3">Large-v3 — ละเอียดสูงสุด (ใช้ GPU)</option>
             </select>
           </div>
