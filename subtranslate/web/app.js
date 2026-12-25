@@ -63,6 +63,8 @@
     targetLangSelect: el("targetLangSelect"),
     whisperModelSelect: el("whisperModelSelect"),
     translatorSelect: el("translatorSelect"),
+    geminiConfigField: el("geminiConfigField"),
+    geminiApiKeyInput: el("geminiApiKeyInput"),
     ollamaConfigField: el("ollamaConfigField"),
     ollamaModelInput: el("ollamaModelInput"),
     ocrFpsInput: el("ocrFpsInput"),
@@ -202,6 +204,16 @@
     }
   }
 
+  function syncTranslatorFields() {
+    const val = refs.translatorSelect.value;
+    if (refs.geminiConfigField) {
+      refs.geminiConfigField.hidden = val !== "gemini-3.5-flash-lite";
+    }
+    if (refs.ollamaConfigField) {
+      refs.ollamaConfigField.hidden = val !== "ollama";
+    }
+  }
+
   function populateCapabilities(caps) {
     state.capabilities = caps;
     const langs = caps.languages || [];
@@ -214,9 +226,13 @@
       .join("");
     refs.defaultFontName.textContent = caps.default_thai_font || "Noto Sans Thai";
 
+    if (caps.gemini && caps.gemini.available && refs.geminiApiKeyInput) {
+      refs.geminiApiKeyInput.placeholder = "✅ เชื่อมต่อ GEMINI_API_KEY ในระบบแล้ว (หรือวางคีย์อื่นทับได้)";
+    }
     if (caps.ollama && caps.ollama.available && caps.ollama.models.length > 0) {
       refs.ollamaModelInput.value = caps.ollama.models[0];
     }
+    syncTranslatorFields();
   }
 
   async function loadRecentProjects() {
@@ -500,7 +516,7 @@
       }
       if (proj.options.translator_engine) {
         refs.translatorSelect.value = proj.options.translator_engine;
-        refs.ollamaConfigField.hidden = proj.options.translator_engine !== "ollama";
+        syncTranslatorFields();
       }
       if (proj.options.ollama_model) {
         refs.ollamaModelInput.value = proj.options.ollama_model;
@@ -656,7 +672,9 @@
       source_lang: refs.sourceLangSelect.value || "auto",
       target_lang: refs.targetLangSelect.value || "th",
       whisper_model: refs.whisperModelSelect.value || "base",
-      translator_engine: refs.translatorSelect.value || "nllb-600m",
+      translator_engine: refs.translatorSelect.value || "gemini-3.5-flash-lite",
+      gemini_model: "gemini-3.5-flash-lite",
+      gemini_api_key: (refs.geminiApiKeyInput && refs.geminiApiKeyInput.value.trim()) || "",
       ollama_model: refs.ollamaModelInput.value.trim() || "qwen2.5:7b",
       roi: { ...state.roi },
       ocr_fps: Number(refs.ocrFpsInput.value) || 5,
@@ -781,7 +799,7 @@
     if (state.dirty) {
       await saveSegments();
     }
-    showToast(segmentId ? `กำลังแปลบรรทัด #${segmentId} ใหม่...` : "กำลังแปลใหม่ทั้งหมดแบบออฟไลน์...", 5000);
+    showToast(segmentId ? `กำลังแปลบรรทัด #${segmentId} ใหม่...` : "กำลังแปลใหม่ทั้งหมด...", 5000);
     try {
       const res = await fetch(`/api/projects/${state.project.project_id}/retranslate`, {
         method: "POST",
@@ -790,7 +808,9 @@
           segment_id: segmentId,
           source_lang: refs.sourceLangSelect.value || "auto",
           target_lang: refs.targetLangSelect.value || "th",
-          translator_engine: refs.translatorSelect.value || "nllb-600m",
+          translator_engine: refs.translatorSelect.value || "gemini-3.5-flash-lite",
+          gemini_model: "gemini-3.5-flash-lite",
+          gemini_api_key: (refs.geminiApiKeyInput && refs.geminiApiKeyInput.value.trim()) || "",
           ollama_model: refs.ollamaModelInput.value.trim() || "qwen2.5:7b",
           glossary: parseGlossary(refs.glossaryInput.value),
         }),
@@ -970,9 +990,7 @@
       });
     });
 
-    refs.translatorSelect.addEventListener("change", () => {
-      refs.ollamaConfigField.hidden = refs.translatorSelect.value !== "ollama";
-    });
+    refs.translatorSelect.addEventListener("change", syncTranslatorFields);
 
     refs.toggleRoiBtn.addEventListener("click", () => setRoiVisible(!state.roiVisible));
     refs.processBtn.addEventListener("click", startProcessing);

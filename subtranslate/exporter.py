@@ -175,7 +175,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def render_json(project: SubtitleProject) -> str:
-    return json.dumps(project.model_dump(), ensure_ascii=False, indent=2)
+    data = project.model_dump()
+    if isinstance(data.get("options"), dict) and "gemini_api_key" in data["options"]:
+        data["options"]["gemini_api_key"] = ""
+    return json.dumps(data, ensure_ascii=False, indent=2)
 
 
 def export_srt(project: SubtitleProject, path: str | Path, variant: ExportVariant = "translated") -> Path:

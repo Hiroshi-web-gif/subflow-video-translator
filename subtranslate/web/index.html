@@ -217,13 +217,22 @@
           </div>
 
           <div class="field">
-            <label for="translatorSelect">โมเดลแปลภาษา (ไม่จำกัดโควต้า)</label>
+            <label for="translatorSelect">โมเดลแปลภาษา (Free Tier ไม่ติดโควต้าง่าย)</label>
             <select id="translatorSelect">
-              <option value="nllb-600m">NLLB-200 600M (แนะนำ · ฟรีออฟไลน์)</option>
-              <option value="nllb-1.3b">NLLB-200 1.3B (ละเอียดขึ้น · ใช้เวลาเพิ่ม)</option>
+              <option value="gemini-3.5-flash-lite" selected>⚡ Gemini 3.5 Flash-Lite (แนะนำ · ตัวฟรี แปลไวสำนวนธรรมชาติ)</option>
+              <option value="nllb-600m">NLLB-200 600M (ฟรีออฟไลน์ 100% ไม่ใช้คีย์)</option>
+              <option value="nllb-1.3b">NLLB-200 1.3B (ออฟไลน์ละเอียดขึ้น)</option>
               <option value="ollama">Ollama Local LLM (บนเครื่องผู้ใช้)</option>
               <option value="none">ไม่แปล (จับข้อความ + เวลาอย่างเดียว)</option>
             </select>
+          </div>
+
+          <div class="field" id="geminiConfigField">
+            <div class="label-row">
+              <label for="geminiApiKeyInput">Gemini API Key ฟรี (Google AI Studio)</label>
+              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="mono roi-summary">รับคีย์ฟรี ↗</a>
+            </div>
+            <input type="password" id="geminiApiKeyInput" autocomplete="off" placeholder="วางคีย์ AIza... (หรือเว้นว่างหากตั้งค่าในระบบแล้ว)" />
           </div>
 
           <div class="field" id="ollamaConfigField" hidden>

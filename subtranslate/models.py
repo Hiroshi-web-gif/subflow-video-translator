@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, model_validator
 
 ExtractionMode = Literal["speech", "ocr", "hybrid"]
 SegmentSource = Literal["speech", "ocr", "hybrid", "manual"]
-TranslatorEngine = Literal["nllb-600m", "nllb-1.3b", "ollama", "none"]
+TranslatorEngine = Literal["gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "ollama", "none"]
 WhisperModelSize = Literal["tiny", "base", "small", "medium"]
 ExportVariant = Literal["translated", "bilingual", "original"]
 
@@ -76,6 +76,8 @@ class ProcessOptions(BaseModel):
     target_lang: str = "th"
     whisper_model: WhisperModelSize = "base"
     translator_engine: TranslatorEngine = "nllb-600m"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_api_key: str = ""
     ollama_model: str = "qwen2.5:7b"
     ollama_url: str = "http://localhost:11434"
     roi: ROI = Field(default_factory=ROI)

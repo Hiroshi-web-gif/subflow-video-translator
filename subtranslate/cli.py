@@ -62,6 +62,7 @@ def cmd_process(args: argparse.Namespace) -> int:
             target_lang=args.target_lang,
             whisper_model=args.whisper_model,
             translator_engine=args.translator,
+            gemini_model=args.gemini_model,
             ollama_model=args.ollama_model,
             ollama_url=args.ollama_url,
             roi=roi,
@@ -170,7 +171,18 @@ def cmd_models(args: argparse.Namespace) -> int:
     SpeechExtractor().preload(args.whisper_model)
     print("  -> Faster-Whisper ready.")
 
-    if args.translator != "none" and args.translator != "ollama":
+    if args.translator == "gemini-3.5-flash-lite":
+        from .translator import GeminiFlashLiteTranslator, check_gemini_available
+
+        info = check_gemini_available()
+        if info["available"]:
+            gem = GeminiFlashLiteTranslator()
+            sample = gem.translate_texts(["Hello, how are you today?"], src_lang="en", tgt_lang="th")
+            print(f"  -> Gemini 3.5 Flash-Lite ready: 'Hello, how are you today?' => '{sample[0]}'")
+        else:
+            print("  -> Note: GEMINI_API_KEY not set yet in environment; pre-caching offline NLLB-200 600M fallback...")
+            NLLB200CT2Translator("nllb-600m").preload()
+    elif args.translator != "none" and args.translator != "ollama":
         print(f"Pre-downloading offline NLLB-200 CTranslate2 model: {args.translator} ...")
         tr = NLLB200CT2Translator(args.translator)
         model_dir = tr.preload()
@@ -200,7 +212,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="subtranslate",
-        description="Offline, quota-free video timestamp extractor & Thai subtitle translator.",
+        description="Quota-free video timestamp extractor & Thai subtitle translator (Gemini 3.5 Flash-Lite + Offline NLLB).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -211,7 +223,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_proc.add_argument("--source-lang", default="auto", help="ISO language code or 'auto'")
     p_proc.add_argument("--target-lang", default="th", help="Target ISO language code (default: th)")
     p_proc.add_argument("--whisper-model", choices=["tiny", "base", "small", "medium"], default="base")
-    p_proc.add_argument("--translator", choices=["nllb-600m", "nllb-1.3b", "ollama", "none"], default="nllb-600m")
+    p_proc.add_argument(
+        "--translator",
+        choices=["gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "ollama", "none"],
+        default="nllb-600m",
+    )
+    p_proc.add_argument("--gemini-model", default="gemini-3.5-flash-lite")
     p_proc.add_argument("--ollama-model", default="qwen2.5:7b")
     p_proc.add_argument("--ollama-url", default="http://localhost:11434")
     p_proc.add_argument("--roi", type=_parse_roi, default=None, help="Hardsub OCR normalized ROI x1,y1,x2,y2 (auto if omitted)")
@@ -233,7 +250,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_inb.add_argument("--source-lang", default="auto")
     p_inb.add_argument("--target-lang", default="th")
     p_inb.add_argument("--whisper-model", choices=["tiny", "base", "small", "medium"], default="small")
-    p_inb.add_argument("--translator", choices=["nllb-600m", "nllb-1.3b", "ollama", "none"], default="nllb-600m")
+    p_inb.add_argument(
+        "--translator",
+        choices=["gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "ollama", "none"],
+        default="gemini-3.5-flash-lite",
+    )
     p_inb.add_argument("--bilingual", action="store_true")
     p_inb.add_argument("--opaque-box", action="store_true")
     p_inb.add_argument("--burn-video", action="store_true", default=True)
@@ -241,7 +262,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mod = sub.add_parser("models", help="Download and smoke-test offline models")
     p_mod.add_argument("--whisper", dest="whisper_model", choices=["tiny", "base", "small", "medium"], default="base")
-    p_mod.add_argument("--translator", choices=["nllb-600m", "nllb-1.3b", "none"], default="nllb-600m")
+    p_mod.add_argument("--translator", choices=["gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "none"], default="nllb-600m")
     p_mod.set_defaults(func=cmd_models)
 
     p_srv = sub.add_parser("serve", help="Start interactive Web UI Studio server")

@@ -271,4 +271,59 @@ def test_ocr_stroke_signature_ignores_moving_background_and_skip_ranges() -> Non
     assert not _is_in_skip_ranges(4.2, [(1.0, 3.5), (5.0, 8.0)])
 
 
+def test_gemini_35_flash_lite_batch_translation_and_key_redaction(tmp_path: Path) -> None:
+    import os
+    from subtranslate.exporter import render_json
+    from subtranslate.models import ProcessOptions
+    from subtranslate.server import _sanitize_project_secrets
+    from subtranslate.translator import SubtitleTranslator, TranslationCache, resolve_gemini_api_key
+
+    # 1. Verify API keys are strictly stripped from saved/exported project JSON
+    proj_with_secret = SubtitleProject(
+        project_id="sec001",
+        video_filename="drama.mp4",
+        video_path="/tmp/drama.mp4",
+        options=ProcessOptions(translator_engine="gemini-3.5-flash-lite", gemini_api_key="AIzaFakeTestSecretKey"),
+    )
+    sanitized = _sanitize_project_secrets(proj_with_secret)
+    assert sanitized.options.gemini_api_key == ""
+    assert "AIzaFakeTestSecretKey" not in render_json(proj_with_secret)
+
+    # 2. Verify live Gemini 3.5 Flash-Lite batch translation when GEMINI_API_KEY is available
+    if resolve_gemini_api_key():
+        cache = TranslationCache(db_path=tmp_path / "gem_cache.sqlite3")
+        tr = SubtitleTranslator(cache=cache)
+        segs = [
+            SubtitleSegment(id=1, start=0.5, end=2.2, text="你为什么现在才告诉我真相？"),
+            SubtitleSegment(id=2, start=2.5, end=4.5, text="Welcome back to SubFlow Studio!"),
+        ]
+        opts = ProcessOptions(
+            translator_engine="gemini-3.5-flash-lite",
+            target_lang="th",
+            glossary={"SubFlow": "ซับโฟลว์"},
+        )
+        out = tr.translate_segments(segs, opts, use_cache=False)
+        assert len(out) == 2
+        assert any("\u0e00" <= ch <= "\u0e7f" for ch in out[0].translated_text)
+        assert "ซับโฟลว์" in out[1].translated_text
+
+    # 3. Verify graceful offline NLLB fallback when Gemini key is absent
+    old_gem = os.environ.pop("GEMINI_API_KEY", None)
+    old_goog = os.environ.pop("GOOGLE_API_KEY", None)
+    try:
+        cache_fb = TranslationCache(db_path=tmp_path / "fb_cache.sqlite3")
+        tr_fb = SubtitleTranslator(cache=cache_fb)
+        segs_fb = [SubtitleSegment(id=1, start=0.0, end=1.5, text="Hello world")]
+        opts_fb = ProcessOptions(translator_engine="gemini-3.5-flash-lite", gemini_api_key="")
+        out_fb = tr_fb.translate_segments(segs_fb, opts_fb, use_cache=False)
+        assert out_fb[0].translated_text
+        assert any("\u0e00" <= ch <= "\u0e7f" for ch in out_fb[0].translated_text)
+    finally:
+        if old_gem is not None:
+            os.environ["GEMINI_API_KEY"] = old_gem
+        if old_goog is not None:
+            os.environ["GOOGLE_API_KEY"] = old_goog
+
+
+
 
