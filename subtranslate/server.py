@@ -135,8 +135,16 @@ class RetranslateRequest(BaseModel):
     segment_id: int | None = None
     source_lang: str | None = None
     target_lang: str = "th"
-    translator_engine: Literal["gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "ollama", "none"] = "gemini-3.5-flash-lite"
-    gemini_model: str = "gemini-3.5-flash-lite"
+    translator_engine: Literal[
+        "gemini-auto",
+        "gemini-free-auto",
+        "gemini-3.5-flash-lite",
+        "nllb-600m",
+        "nllb-1.3b",
+        "ollama",
+        "none",
+    ] = "gemini-auto"
+    gemini_model: str = "auto"
     gemini_api_key: str = ""
     ollama_model: str = "qwen2.5:7b"
     ollama_url: str = "http://localhost:11434"
@@ -155,7 +163,7 @@ class ImportUrlRequest(BaseModel):
 
 @app.get("/api/health")
 def api_health() -> dict[str, object]:
-    return {"status": "ok", "version": "1.0.2"}
+    return {"status": "ok", "version": "1.1.0"}
 
 
 @app.get("/api/capabilities")
@@ -169,8 +177,21 @@ def api_capabilities() -> dict[str, object]:
         "whisper_models": ["tiny", "base", "small", "medium"],
         "translators": [
             {
+                "id": "gemini-auto",
+                "label": "Gemini Auto (แนะนำสูงสุด · ลองทุกรุ่นเสียเงิน→ฟรี อ่านทั้งคลิป+เกลาคำ สลับอัตโนมัติเมื่อติดโควต้า)",
+                "available": True,
+                "key_configured": bool(gemini["available"]),
+                "models_count": gemini["models_count"],
+            },
+            {
+                "id": "gemini-free-auto",
+                "label": "Gemini Free Auto (เน้นรุ่นฟรีทุกตัว → อ่านทั้งคลิป+เกลาคำ สลับอัตโนมัติเมื่อติดโควต้า)",
+                "available": True,
+                "key_configured": bool(gemini["available"]),
+            },
+            {
                 "id": "gemini-3.5-flash-lite",
-                "label": "Gemini 3.5 Flash-Lite (Free Tier · แปลไว สำนวนธรรมชาติ 500 ครั้ง/วัน)",
+                "label": "Gemini 3.5 Flash-Lite (เริ่มรุ่นประหยัดโควต้า → สลับรุ่นอื่นอัตโนมัติถ้าติดโควต้า)",
                 "available": True,
                 "key_configured": bool(gemini["available"]),
                 "model": "gemini-3.5-flash-lite",
@@ -235,7 +256,7 @@ def _build_project_from_file(project_id: str, vpath: Path, filename: str) -> Sub
     height = int(meta["height"])
     now = _now_iso()
     auto_roi = auto_roi_for_aspect(width, height)
-    default_tr = "gemini-3.5-flash-lite" if check_gemini_available()["available"] else "nllb-600m"
+    default_tr = "gemini-auto" if check_gemini_available()["available"] else "nllb-600m"
     project = SubtitleProject(
         project_id=project_id,
         video_filename=filename,
@@ -452,6 +473,8 @@ def api_retranslate(project_id: str, body: RetranslateRequest) -> SubtitleProjec
             "target_lang": opts.target_lang,
             "options": opts.model_copy(update={"gemini_api_key": ""}),
             "burned_video_path": None,
+            "translator_model_used": ", ".join(translator.last_models_used) or project.translator_model_used,
+            "story_summary": translator.last_story_summary or project.story_summary,
             "updated_at": _now_iso(),
         }
     )

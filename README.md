@@ -2,23 +2,23 @@
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Hiroshi-web-gif/subflow-video-translator/blob/main/SubFlow_Colab_Mobile.ipynb)
 
-โปรเจคโอเพนซอร์สสำหรับ **ถอดเสียงพูด (Speech-to-Text)**, **จับซับที่ฝังอยู่บนภาพความเร็วสูง (Hardsub OCR)** และ **ผสานทั้งคู่ (Hybrid)** พร้อมแปลทุกภาษาเป็น **ภาษาไทย** ด้วย **Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite` Free Tier — แปลรวดเดียวทั้งคลิปใน 1 คำขอ ไม่ติดโควต้าง่าย)** และมีระบบสำรอง **NLLB-200 ออฟไลน์ 100%** อัตโนมัติ
+โปรเจคโอเพนซอร์สสำหรับ **ถอดเสียงพูด (Speech-to-Text)**, **จับซับที่ฝังอยู่บนภาพความเร็วสูง (Hardsub OCR)** และ **ผสานทั้งคู่ (Hybrid)** พร้อมระบบแปลและเกลาซับไตเติลภาษาไทย **2 ขั้นตอน (อ่านบริบทคลิปทั้งหมดก่อน → เกลาสำนวนซับไทยระดับ Netflix/WeTV)** ที่รองรับ **Multi-Model Gemini Auto-Cascade 19 รุ่น (ทั้งรุ่นเสียเงิน Flagship/Pro → รุ่นฟรี Flash/Flash-Lite/Gemma 4)** สลับโมเดลอัตโนมัติทันทีเมื่อติดโควต้า และมี **NLLB-200 ออฟไลน์ 100%** เป็นตัวสำรองสุดท้าย
 
-## ใช้งานบนมือถือทันที (Google Colab + GPU T4 ฟรี + Gemini 3.5 Flash-Lite)
+## ใช้งานบนมือถือทันที (Google Colab + GPU T4 ฟรี + Gemini Auto-Cascade)
 
 1. กดปุ่ม **Open In Colab** ด้านบน และรับคีย์ฟรี (ไม่ต้องผูกบัตร) ได้ที่ `https://aistudio.google.com/apikey`
 2. แนะนำเปิด **Runtime → Change runtime type → T4 GPU** (ระบบจะสลับเป็น `CUDA float16` + `onnxruntime-gpu` ให้อัตโนมัติ)
 3. กดรัน **ขั้นตอนที่ 1** (ติดตั้งระบบความเร็วสูงครั้งเดียว)
-4. วาง `GEMINI_API_KEY` (หรือบันทึกไว้ในไอคอน 🔑 Secrets ของ Colab) แล้วกดรัน **ขั้นตอนที่ 2** เลือกใส่ไฟล์วิดีโอจากคลังมือถือ ลิงก์วิดีโอ/Google Drive/YouTube → ได้ทั้ง `.SRT` และวิดีโอ `.MP4` ที่ฝังซับภาษาไทยดาวน์โหลดลงมือถือทันที
+4. วาง `GEMINI_API_KEY` (หรือบันทึกไว้ในไอคอน 🔑 Secrets ของ Colab) แล้วกดรัน **ขั้นตอนที่ 2** เลือกใส่ไฟล์วิดีโอจากคลังมือถือ ลิงก์วิดีโอ/Google Drive/YouTube → ระบบจะอ่านบริบททั้งคลิป เกลาซับไทย ฝังลง `.MP4` และดาวน์โหลดลงมือถือทันที
 5. หรือกดรัน **ขั้นตอนที่ 3** เพื่อเปิดหน้าเว็บ **SubFlow Studio** เต็มรูปแบบผ่านลิงก์ `https://*.trycloudflare.com` บนมือถือ
 
-## สถาปัตยกรรมโมเดลฟรี (ไม่มี PyTorch หนักเครื่อง)
+## สถาปัตยกรรมโมเดลฟรี & ระบบสลับโมเดลอัตโนมัติ
 
 | หน้าที่ | โมเดล / เครื่องมือ | จุดเด่น |
 | :--- | :--- | :--- |
 | ถอดเสียงพูด + Time Stamp คำต่อคำ | **Faster-Whisper** (`CTranslate2`) + Silero VAD | สลับ `CUDA float16` / `CPU int8` อัตโนมัติ ไม่วนซ้ำช่วงเงียบหรือเพลง |
 | จับซับฝังภาพ (Hardsub OCR) | **RapidOCR v3 (PP-OCRv4 Mobile ONNX)** + **Tesseract 5.3** | สกัดเฉพาะเส้นตัวอักษรซับ (ไม่สนฉากหลังขยับ เร็วขึ้น 50 เท่า) + **Binary-search ระดับเฟรม** |
-| แปลทุกภาษา → ภาษาไทย | **Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite` Free Tier)** + สำรอง **NLLB-200 (`ct2-int8`)** / **Ollama** | มัดรวม 80+ ประโยคต่อ 1 คำขอ (โควต้าฟรี 500 ครั้ง/วัน แปลได้หลายร้อยคลิป) เข้าใจบริบทละครและสำนวนพูดไทยธรรมชาติ + แคช SQLite |
+| อ่านบริบททั้งคลิป & เกลาซับภาษาไทย | **Gemini Auto-Cascade 19 รุ่น (`gemini-4-neon` → `gemini-4-helium` → `gemini-4-hydrogen` → `gemini-3.8/3.6-flash` → `gemini-3.5/3.1-flash-lite` → `gemma-4`)** + สำรอง **NLLB-200** / **Ollama** | อ่านบททั้งคลิปก่อนวิเคราะห์โทน/สรรพนาม แล้วเกลาคำเป็นภาษาพูดไทยธรรมชาติ สลับโมเดลทันทีหากติดโควต้า (`429`/`503`/`404`) + แคช SQLite |
 | ส่งออก & ฝังซับลงวิดีโอ | **FFmpeg `libass`** + ฟอนต์ไทย (`Noto Sans Thai` / `Waree`) | ส่งออก `.srt`, `.vtt`, `.ass`, `.json`, สองภาษา และโหมดกล่องพื้นหลังทึบปิดทับซับเดิม (`--opaque-box`) |
 
 ## การติดตั้ง (บนเครื่องของคุณ)

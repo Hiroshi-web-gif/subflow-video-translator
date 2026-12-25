@@ -205,9 +205,9 @@
   }
 
   function syncTranslatorFields() {
-    const val = refs.translatorSelect.value;
+    const val = refs.translatorSelect.value || "";
     if (refs.geminiConfigField) {
-      refs.geminiConfigField.hidden = val !== "gemini-3.5-flash-lite";
+      refs.geminiConfigField.hidden = !val.startsWith("gemini-");
     }
     if (refs.ollamaConfigField) {
       refs.ollamaConfigField.hidden = val !== "ollama";
@@ -672,8 +672,8 @@
       source_lang: refs.sourceLangSelect.value || "auto",
       target_lang: refs.targetLangSelect.value || "th",
       whisper_model: refs.whisperModelSelect.value || "base",
-      translator_engine: refs.translatorSelect.value || "gemini-3.5-flash-lite",
-      gemini_model: "gemini-3.5-flash-lite",
+      translator_engine: refs.translatorSelect.value || "gemini-auto",
+      gemini_model: "auto",
       gemini_api_key: (refs.geminiApiKeyInput && refs.geminiApiKeyInput.value.trim()) || "",
       ollama_model: refs.ollamaModelInput.value.trim() || "qwen2.5:7b",
       roi: { ...state.roi },
@@ -808,8 +808,8 @@
           segment_id: segmentId,
           source_lang: refs.sourceLangSelect.value || "auto",
           target_lang: refs.targetLangSelect.value || "th",
-          translator_engine: refs.translatorSelect.value || "gemini-3.5-flash-lite",
-          gemini_model: "gemini-3.5-flash-lite",
+          translator_engine: refs.translatorSelect.value || "gemini-auto",
+          gemini_model: "auto",
           gemini_api_key: (refs.geminiApiKeyInput && refs.geminiApiKeyInput.value.trim()) || "",
           ollama_model: refs.ollamaModelInput.value.trim() || "qwen2.5:7b",
           glossary: parseGlossary(refs.glossaryInput.value),

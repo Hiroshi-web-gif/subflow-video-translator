@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "subtranslate"
-version = "1.0.2"
+version = "1.1.0"
 description = "100% offline, quota-free video timestamp extractor and Thai subtitle translation studio (Speech-to-Text + Hardsub OCR + Hybrid)."
 readme = "README.md"
 requires-python = ">=3.10"

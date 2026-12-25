@@ -143,14 +143,19 @@ def extract_and_translate(
             vpath, options, duration=duration, progress_cb=_ext_cb
         )
 
-    # Phase 2: offline translation (64% -> 96%)
+    # Phase 2: translation + whole-clip context polishing (64% -> 96%)
+    translator_model_used = ""
+    story_summary = ""
     if segments:
         def _tr_cb(stage: str, frac: float, msg: str) -> None:
             _emit(stage, 64.0 + frac * 32.0, msg)
 
-        segments = SubtitleTranslator().translate_segments(
+        tr = SubtitleTranslator()
+        segments = tr.translate_segments(
             segments, options, progress_cb=_tr_cb
         )
+        translator_model_used = ", ".join(tr.last_models_used)
+        story_summary = tr.last_story_summary
     else:
         _emit("translate", 96.0, "ไม่พบข้อความซับไตเติลในช่วงที่เลือก")
 
@@ -167,6 +172,8 @@ def extract_and_translate(
             "segments": segments,
             "options": options,
             "burned_video_path": None,
+            "translator_model_used": translator_model_used,
+            "story_summary": story_summary,
             "updated_at": _now_iso(),
         }
     )

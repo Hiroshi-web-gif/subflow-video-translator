@@ -271,50 +271,96 @@ def test_ocr_stroke_signature_ignores_moving_background_and_skip_ranges() -> Non
     assert not _is_in_skip_ranges(4.2, [(1.0, 3.5), (5.0, 8.0)])
 
 
-def test_gemini_35_flash_lite_batch_translation_and_key_redaction(tmp_path: Path) -> None:
+def test_gemini_auto_cascade_failover_and_whole_clip_polish(tmp_path: Path) -> None:
     import os
+    import httpx
     from subtranslate.exporter import render_json
     from subtranslate.models import ProcessOptions
     from subtranslate.server import _sanitize_project_secrets
-    from subtranslate.translator import SubtitleTranslator, TranslationCache, resolve_gemini_api_key
+    from subtranslate.translator import (
+        GEMINI_ALL_MODELS,
+        GeminiCascadeTranslator,
+        SubtitleTranslator,
+        TranslationCache,
+        build_gemini_model_chain,
+        clear_gemini_cooldowns,
+        resolve_gemini_api_key,
+    )
 
-    # 1. Verify API keys are strictly stripped from saved/exported project JSON
+    # 1. Verify model chain ordering includes paid flagship -> flash -> free flash-lite -> gemma
+    chain_all = build_gemini_model_chain("gemini-auto")
+    assert len(chain_all) == len(GEMINI_ALL_MODELS)
+    assert chain_all[0] == "gemini-4-neon"
+    assert "gemini-3.5-flash-lite" in chain_all
+    assert "gemma-4-31b-it" in chain_all
+
+    # 2. Verify API keys are strictly stripped from saved/exported project JSON
     proj_with_secret = SubtitleProject(
         project_id="sec001",
         video_filename="drama.mp4",
         video_path="/tmp/drama.mp4",
-        options=ProcessOptions(translator_engine="gemini-3.5-flash-lite", gemini_api_key="AIzaFakeTestSecretKey"),
+        options=ProcessOptions(translator_engine="gemini-auto", gemini_api_key="AIzaFakeTestSecretKey"),
     )
     sanitized = _sanitize_project_secrets(proj_with_secret)
     assert sanitized.options.gemini_api_key == ""
     assert "AIzaFakeTestSecretKey" not in render_json(proj_with_secret)
 
-    # 2. Verify live Gemini 3.5 Flash-Lite batch translation when GEMINI_API_KEY is available
+    # 3. Deterministic unit test: simulate 429 quota -> 503 overload -> 200 OK cascade failover!
+    clear_gemini_cooldowns()
+    gem_mock = GeminiCascadeTranslator(
+        api_key="AIzaDummyKeyForUnitTest",
+        model_chain=["mock-paid-429", "mock-busy-503", "mock-working-free"],
+    )
+    tried: list[str] = []
+
+    def fake_single(model_id: str, sys_p: str, usr_j: str) -> dict[str, object]:
+        tried.append(model_id)
+        req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/test")
+        if model_id == "mock-paid-429":
+            resp = httpx.Response(429, request=req, text='{"error":{"message":"You exceeded your current quota, check billing"}}')
+            raise httpx.HTTPStatusError("429", request=req, response=resp)
+        if model_id == "mock-busy-503":
+            resp = httpx.Response(503, request=req, text='{"error":{"message":"high demand"}}')
+            raise httpx.HTTPStatusError("503", request=req, response=resp)
+        return {"items": [{"id": 0, "polished": "ทดสอบเกลาคำสำเร็จ"}]}
+
+    gem_mock._call_single_model = fake_single  # type: ignore[method-assign]
+    out_mock = gem_mock.translate_texts(["Hello test"], src_lang="en", tgt_lang="th")
+    assert tried == ["mock-paid-429", "mock-busy-503", "mock-working-free"]
+    assert out_mock == ["ทดสอบเกลาคำสำเร็จ"]
+    assert gem_mock.models_used == ["mock-working-free"]
+    clear_gemini_cooldowns()
+
+    # 4. Live end-to-end test: real Paid->Free cascade + 2-pass whole-clip context & Thai polishing!
     if resolve_gemini_api_key():
         cache = TranslationCache(db_path=tmp_path / "gem_cache.sqlite3")
         tr = SubtitleTranslator(cache=cache)
         segs = [
-            SubtitleSegment(id=1, start=0.5, end=2.2, text="你为什么现在才告诉我真相？"),
-            SubtitleSegment(id=2, start=2.5, end=4.5, text="Welcome back to SubFlow Studio!"),
+            SubtitleSegment(id=1, start=0.5, end=2.5, text="你别装傻了，你心里最清楚。"),
+            SubtitleSegment(id=2, start=2.8, end=5.0, text="三年前那件事，根本不是意外。"),
+            SubtitleSegment(id=3, start=5.3, end=7.8, text="Welcome back to SubFlow Studio!"),
         ]
         opts = ProcessOptions(
-            translator_engine="gemini-3.5-flash-lite",
+            translator_engine="gemini-auto",
             target_lang="th",
             glossary={"SubFlow": "ซับโฟลว์"},
         )
         out = tr.translate_segments(segs, opts, use_cache=False)
-        assert len(out) == 2
+        assert len(out) == 3
+        assert tr.last_models_used, "Expected at least one Gemini model to succeed in cascade"
+        assert tr.last_story_summary, "Expected Pass 1 whole-clip story summary to be populated"
         assert any("\u0e00" <= ch <= "\u0e7f" for ch in out[0].translated_text)
-        assert "ซับโฟลว์" in out[1].translated_text
+        assert any("\u0e00" <= ch <= "\u0e7f" for ch in out[1].translated_text)
+        assert "ซับโฟลว์" in out[2].translated_text
 
-    # 3. Verify graceful offline NLLB fallback when Gemini key is absent
+    # 5. Graceful offline NLLB fallback when Gemini key is absent
     old_gem = os.environ.pop("GEMINI_API_KEY", None)
     old_goog = os.environ.pop("GOOGLE_API_KEY", None)
     try:
         cache_fb = TranslationCache(db_path=tmp_path / "fb_cache.sqlite3")
         tr_fb = SubtitleTranslator(cache=cache_fb)
         segs_fb = [SubtitleSegment(id=1, start=0.0, end=1.5, text="Hello world")]
-        opts_fb = ProcessOptions(translator_engine="gemini-3.5-flash-lite", gemini_api_key="")
+        opts_fb = ProcessOptions(translator_engine="gemini-auto", gemini_api_key="")
         out_fb = tr_fb.translate_segments(segs_fb, opts_fb, use_cache=False)
         assert out_fb[0].translated_text
         assert any("\u0e00" <= ch <= "\u0e7f" for ch in out_fb[0].translated_text)

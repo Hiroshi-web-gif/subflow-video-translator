@@ -171,14 +171,21 @@ def cmd_models(args: argparse.Namespace) -> int:
     SpeechExtractor().preload(args.whisper_model)
     print("  -> Faster-Whisper ready.")
 
-    if args.translator == "gemini-3.5-flash-lite":
-        from .translator import GeminiFlashLiteTranslator, check_gemini_available
+    if args.translator in {"gemini-auto", "gemini-free-auto", "gemini-3.5-flash-lite"}:
+        from .translator import GeminiCascadeTranslator, check_gemini_available
 
         info = check_gemini_available()
         if info["available"]:
-            gem = GeminiFlashLiteTranslator()
-            sample = gem.translate_texts(["Hello, how are you today?"], src_lang="en", tgt_lang="th")
-            print(f"  -> Gemini 3.5 Flash-Lite ready: 'Hello, how are you today?' => '{sample[0]}'")
+            gem = GeminiCascadeTranslator(engine=args.translator)
+            sample = gem.translate_texts(
+                ["You know the truth better than anyone else."],
+                src_lang="en",
+                tgt_lang="th",
+            )
+            print(
+                f"  -> Gemini Cascade ready ({', '.join(gem.models_used)}): "
+                f"'You know the truth better than anyone else.' => '{sample[0]}'"
+            )
         else:
             print("  -> Note: GEMINI_API_KEY not set yet in environment; pre-caching offline NLLB-200 600M fallback...")
             NLLB200CT2Translator("nllb-600m").preload()
@@ -212,9 +219,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="subtranslate",
-        description="Quota-free video timestamp extractor & Thai subtitle translator (Gemini 3.5 Flash-Lite + Offline NLLB).",
+        description="Video timestamp extractor & context-polished Thai subtitle studio (Multi-Model Gemini Cascade + Offline NLLB).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    tr_choices = ["gemini-auto", "gemini-free-auto", "gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "ollama", "none"]
 
     p_proc = sub.add_parser("process", help="Extract & translate subtitles for a video, URL, or folder batch")
     p_proc.add_argument("input", help="Path to a video file, directory, or http(s) video/Drive URL")
@@ -223,12 +232,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_proc.add_argument("--source-lang", default="auto", help="ISO language code or 'auto'")
     p_proc.add_argument("--target-lang", default="th", help="Target ISO language code (default: th)")
     p_proc.add_argument("--whisper-model", choices=["tiny", "base", "small", "medium"], default="base")
-    p_proc.add_argument(
-        "--translator",
-        choices=["gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "ollama", "none"],
-        default="nllb-600m",
-    )
-    p_proc.add_argument("--gemini-model", default="gemini-3.5-flash-lite")
+    p_proc.add_argument("--translator", choices=tr_choices, default="nllb-600m")
+    p_proc.add_argument("--gemini-model", default="auto", help="Optional starting Gemini model ID (default: auto cascade)")
     p_proc.add_argument("--ollama-model", default="qwen2.5:7b")
     p_proc.add_argument("--ollama-url", default="http://localhost:11434")
     p_proc.add_argument("--roi", type=_parse_roi, default=None, help="Hardsub OCR normalized ROI x1,y1,x2,y2 (auto if omitted)")
@@ -250,19 +255,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_inb.add_argument("--source-lang", default="auto")
     p_inb.add_argument("--target-lang", default="th")
     p_inb.add_argument("--whisper-model", choices=["tiny", "base", "small", "medium"], default="small")
-    p_inb.add_argument(
-        "--translator",
-        choices=["gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "ollama", "none"],
-        default="gemini-3.5-flash-lite",
-    )
+    p_inb.add_argument("--translator", choices=tr_choices, default="gemini-auto")
     p_inb.add_argument("--bilingual", action="store_true")
     p_inb.add_argument("--opaque-box", action="store_true")
     p_inb.add_argument("--burn-video", action="store_true", default=True)
     p_inb.set_defaults(func=cmd_inbox)
 
-    p_mod = sub.add_parser("models", help="Download and smoke-test offline models")
+    p_mod = sub.add_parser("models", help="Download and smoke-test offline / Gemini models")
     p_mod.add_argument("--whisper", dest="whisper_model", choices=["tiny", "base", "small", "medium"], default="base")
-    p_mod.add_argument("--translator", choices=["gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "none"], default="nllb-600m")
+    p_mod.add_argument(
+        "--translator",
+        choices=["gemini-auto", "gemini-free-auto", "gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "none"],
+        default="nllb-600m",
+    )
     p_mod.set_defaults(func=cmd_models)
 
     p_srv = sub.add_parser("serve", help="Start interactive Web UI Studio server")

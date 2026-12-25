@@ -8,7 +8,15 @@ from pydantic import BaseModel, Field, model_validator
 
 ExtractionMode = Literal["speech", "ocr", "hybrid"]
 SegmentSource = Literal["speech", "ocr", "hybrid", "manual"]
-TranslatorEngine = Literal["gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "ollama", "none"]
+TranslatorEngine = Literal[
+    "gemini-auto",
+    "gemini-free-auto",
+    "gemini-3.5-flash-lite",
+    "nllb-600m",
+    "nllb-1.3b",
+    "ollama",
+    "none",
+]
 WhisperModelSize = Literal["tiny", "base", "small", "medium"]
 ExportVariant = Literal["translated", "bilingual", "original"]
 
@@ -76,7 +84,7 @@ class ProcessOptions(BaseModel):
     target_lang: str = "th"
     whisper_model: WhisperModelSize = "base"
     translator_engine: TranslatorEngine = "nllb-600m"
-    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_model: str = "auto"
     gemini_api_key: str = ""
     ollama_model: str = "qwen2.5:7b"
     ollama_url: str = "http://localhost:11434"
@@ -107,6 +115,8 @@ class SubtitleProject(BaseModel):
     segments: list[SubtitleSegment] = Field(default_factory=list)
     options: ProcessOptions = Field(default_factory=ProcessOptions)
     burned_video_path: str | None = None
+    translator_model_used: str = ""
+    story_summary: str = ""
     created_at: str = ""
     updated_at: str = ""
 
