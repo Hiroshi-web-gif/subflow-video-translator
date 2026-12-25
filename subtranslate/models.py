@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, model_validator
 
 ExtractionMode = Literal["speech", "ocr", "hybrid"]
 SegmentSource = Literal["speech", "ocr", "hybrid", "manual"]
+SpeechEngine = Literal["whisper", "whisper+gemini", "gemini-audio"]
 TranslatorEngine = Literal[
     "gemini-auto",
     "gemini-free-auto",
@@ -17,7 +18,7 @@ TranslatorEngine = Literal[
     "ollama",
     "none",
 ]
-WhisperModelSize = Literal["tiny", "base", "small", "medium"]
+WhisperModelSize = Literal["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
 ExportVariant = Literal["translated", "bilingual", "original"]
 
 
@@ -82,6 +83,8 @@ class ProcessOptions(BaseModel):
     mode: ExtractionMode = "hybrid"
     source_lang: str = "auto"
     target_lang: str = "th"
+    speech_engine: SpeechEngine = "whisper"
+    vocal_enhance: bool = True
     whisper_model: WhisperModelSize = "base"
     translator_engine: TranslatorEngine = "nllb-600m"
     gemini_model: str = "auto"

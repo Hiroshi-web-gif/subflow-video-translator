@@ -60,6 +60,8 @@ def cmd_process(args: argparse.Namespace) -> int:
             mode=args.mode,
             source_lang=args.source_lang,
             target_lang=args.target_lang,
+            speech_engine=args.speech_engine,
+            vocal_enhance=not args.no_vocal_enhance,
             whisper_model=args.whisper_model,
             translator_engine=args.translator,
             gemini_model=args.gemini_model,
@@ -224,6 +226,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     tr_choices = ["gemini-auto", "gemini-free-auto", "gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "ollama", "none"]
+    wh_choices = ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
+    sp_choices = ["whisper", "whisper+gemini", "gemini-audio"]
 
     p_proc = sub.add_parser("process", help="Extract & translate subtitles for a video, URL, or folder batch")
     p_proc.add_argument("input", help="Path to a video file, directory, or http(s) video/Drive URL")
@@ -231,7 +235,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_proc.add_argument("--mode", choices=["speech", "ocr", "hybrid"], default="hybrid")
     p_proc.add_argument("--source-lang", default="auto", help="ISO language code or 'auto'")
     p_proc.add_argument("--target-lang", default="th", help="Target ISO language code (default: th)")
-    p_proc.add_argument("--whisper-model", choices=["tiny", "base", "small", "medium"], default="base")
+    p_proc.add_argument("--speech-engine", choices=sp_choices, default="whisper+gemini")
+    p_proc.add_argument("--no-vocal-enhance", action="store_true", help="Disable dynamic quiet/hoarse vocal enhancement")
+    p_proc.add_argument("--whisper-model", choices=wh_choices, default="base")
     p_proc.add_argument("--translator", choices=tr_choices, default="nllb-600m")
     p_proc.add_argument("--gemini-model", default="auto", help="Optional starting Gemini model ID (default: auto cascade)")
     p_proc.add_argument("--ollama-model", default="qwen2.5:7b")
@@ -254,7 +260,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inb.add_argument("--mode", choices=["speech", "ocr", "hybrid"], default="hybrid")
     p_inb.add_argument("--source-lang", default="auto")
     p_inb.add_argument("--target-lang", default="th")
-    p_inb.add_argument("--whisper-model", choices=["tiny", "base", "small", "medium"], default="small")
+    p_inb.add_argument("--whisper-model", choices=wh_choices, default="small")
     p_inb.add_argument("--translator", choices=tr_choices, default="gemini-auto")
     p_inb.add_argument("--bilingual", action="store_true")
     p_inb.add_argument("--opaque-box", action="store_true")
@@ -262,7 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inb.set_defaults(func=cmd_inbox)
 
     p_mod = sub.add_parser("models", help="Download and smoke-test offline / Gemini models")
-    p_mod.add_argument("--whisper", dest="whisper_model", choices=["tiny", "base", "small", "medium"], default="base")
+    p_mod.add_argument("--whisper", dest="whisper_model", choices=wh_choices, default="base")
     p_mod.add_argument(
         "--translator",
         choices=["gemini-auto", "gemini-free-auto", "gemini-3.5-flash-lite", "nllb-600m", "nllb-1.3b", "none"],

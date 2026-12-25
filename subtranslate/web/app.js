@@ -61,6 +61,8 @@
     subtitleList: el("subtitleList"),
     sourceLangSelect: el("sourceLangSelect"),
     targetLangSelect: el("targetLangSelect"),
+    speechEngineSelect: el("speechEngineSelect"),
+    vocalEnhanceCheck: el("vocalEnhanceCheck"),
     whisperModelSelect: el("whisperModelSelect"),
     translatorSelect: el("translatorSelect"),
     geminiConfigField: el("geminiConfigField"),
@@ -511,6 +513,12 @@
       if (proj.options.target_lang && refs.targetLangSelect.options.length > 0) {
         refs.targetLangSelect.value = proj.options.target_lang;
       }
+      if (proj.options.speech_engine && refs.speechEngineSelect) {
+        refs.speechEngineSelect.value = proj.options.speech_engine;
+      }
+      if (typeof proj.options.vocal_enhance === "boolean" && refs.vocalEnhanceCheck) {
+        refs.vocalEnhanceCheck.checked = proj.options.vocal_enhance;
+      }
       if (proj.options.whisper_model) {
         refs.whisperModelSelect.value = proj.options.whisper_model;
       }
@@ -671,6 +679,8 @@
       mode: state.mode,
       source_lang: refs.sourceLangSelect.value || "auto",
       target_lang: refs.targetLangSelect.value || "th",
+      speech_engine: (refs.speechEngineSelect && refs.speechEngineSelect.value) || "whisper+gemini",
+      vocal_enhance: refs.vocalEnhanceCheck ? Boolean(refs.vocalEnhanceCheck.checked) : true,
       whisper_model: refs.whisperModelSelect.value || "base",
       translator_engine: refs.translatorSelect.value || "gemini-auto",
       gemini_model: "auto",

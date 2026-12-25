@@ -207,14 +207,30 @@
           </div>
 
           <div class="field">
-            <label for="whisperModelSelect">ความแม่นยำถอดเสียง (ฟรีออฟไลน์)</label>
+            <label for="speechEngineSelect">ระบบจับเสียงพูด (ช่วยเก็บตกเสียงเบา / เสียงแหบ)</label>
+            <select id="speechEngineSelect">
+              <option value="whisper+gemini" selected>⚡ Whisper + Gemini Audio เก็บตกเสียงเบา/เสียงแหบ (แนะนำ)</option>
+              <option value="gemini-audio">🎙️ Gemini Audio ฟังเสียงจริงทั้งคลิป (เสียงแหบ/กระซิบ/เพลงกลบ)</option>
+              <option value="whisper">Faster-Whisper ออฟไลน์ + ขยายเสียงพูด (ฟรีไม่ใช้คีย์)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="whisperModelSelect">ขนาดโมเดล Whisper (ออฟไลน์)</label>
             <select id="whisperModelSelect">
               <option value="tiny">Tiny — เร็วที่สุด (ทดสอบไว)</option>
               <option value="base" selected>Base — สมดุล แนะนำสำหรับเครื่องทั่วไป</option>
-              <option value="small">Small — แม่นยำสูงขึ้น (ใช้เวลาเพิ่ม)</option>
-              <option value="medium">Medium — คุณภาพสูงสุด (ใช้ RAM/CPU สูง)</option>
+              <option value="small">Small — แม่นยำสูงขึ้น</option>
+              <option value="medium">Medium — คุณภาพสูง (RAM/GPU)</option>
+              <option value="large-v3-turbo">⚡ Large-v3-Turbo — แม่นระดับสูงสุด+เร็ว (แนะนำบน T4 GPU)</option>
+              <option value="large-v3">Large-v3 — ละเอียดสูงสุด (ใช้ GPU)</option>
             </select>
           </div>
+
+          <label class="checkbox-row" for="vocalEnhanceCheck">
+            <input type="checkbox" id="vocalEnhanceCheck" checked />
+            <span>ขยายเสียงพูดเบา/เสียงแหบอัตโนมัติ (SpeechNorm + DynAudNorm)</span>
+          </label>
 
           <div class="field">
             <label for="translatorSelect">โมเดลแปลและเกลาภาษา (อ่านบริบททั้งคลิป + สลับรุ่นอัตโนมัติ)</label>

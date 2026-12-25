@@ -16,7 +16,7 @@
 
 | หน้าที่ | โมเดล / เครื่องมือ | จุดเด่น |
 | :--- | :--- | :--- |
-| ถอดเสียงพูด + Time Stamp คำต่อคำ | **Faster-Whisper** (`CTranslate2`) + Silero VAD | สลับ `CUDA float16` / `CPU int8` อัตโนมัติ ไม่วนซ้ำช่วงเงียบหรือเพลง |
+| ถอดเสียงพูด + กู้เสียงเบา/เสียงแหบ | **FFmpeg Vocal Boost** (`speechnorm` + `dynaudnorm`) + **Faster-Whisper (`large-v3-turbo` / `large-v3`)** + **Gemini Audio (`gemini-3.5-transcribe` & Multimodal Cascade)** | ขยายเสียงพูดเบา/เสียงแหบ/กระซิบอัตโนมัติ ตรวจจับช่วงตกหล่น 3 ชั้น (Sensitive VAD → Local Whisper Rescue → Gemini Audio ฟังเสียงจริงเก็บตก) ไม่พลาดคำพูดสำคัญ |
 | จับซับฝังภาพ (Hardsub OCR) | **RapidOCR v3 (PP-OCRv4 Mobile ONNX)** + **Tesseract 5.3** | สกัดเฉพาะเส้นตัวอักษรซับ (ไม่สนฉากหลังขยับ เร็วขึ้น 50 เท่า) + **Binary-search ระดับเฟรม** |
 | อ่านบริบททั้งคลิป & เกลาซับภาษาไทย | **Gemini Auto-Cascade 19 รุ่น (`gemini-4-neon` → `gemini-4-helium` → `gemini-4-hydrogen` → `gemini-3.8/3.6-flash` → `gemini-3.5/3.1-flash-lite` → `gemma-4`)** + สำรอง **NLLB-200** / **Ollama** | อ่านบททั้งคลิปก่อนวิเคราะห์โทน/สรรพนาม แล้วเกลาคำเป็นภาษาพูดไทยธรรมชาติ สลับโมเดลทันทีหากติดโควต้า (`429`/`503`/`404`) + แคช SQLite |
 | ส่งออก & ฝังซับลงวิดีโอ | **FFmpeg `libass`** + ฟอนต์ไทย (`Noto Sans Thai` / `Waree`) | ส่งออก `.srt`, `.vtt`, `.ass`, `.json`, สองภาษา และโหมดกล่องพื้นหลังทึบปิดทับซับเดิม (`--opaque-box`) |

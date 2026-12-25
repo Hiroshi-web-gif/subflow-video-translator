@@ -39,6 +39,7 @@ from .models import (
 from .pipeline import extract_and_translate, probe_video
 from .runtime import detect_ct2_device
 from .segmenter import ensure_non_overlapping, shift_segments
+from . import __version__
 from .translator import (
     NLLB_REPOS,
     SubtitleTranslator,
@@ -55,7 +56,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="SubFlow — Offline Video Subtitle Studio", version="1.0.2")
+app = FastAPI(title="SubFlow — Video Subtitle Studio", version=__version__)
 
 # Thread pool for CPU-intensive extraction/translation/FFmpeg jobs
 _EXECUTOR = ThreadPoolExecutor(max_workers=2)
@@ -163,7 +164,7 @@ class ImportUrlRequest(BaseModel):
 
 @app.get("/api/health")
 def api_health() -> dict[str, object]:
-    return {"status": "ok", "version": "1.1.0"}
+    return {"status": "ok", "version": __version__}
 
 
 @app.get("/api/capabilities")
@@ -174,7 +175,21 @@ def api_capabilities() -> dict[str, object]:
     device, compute_type = detect_ct2_device()
     return {
         "languages": SUPPORTED_LANGUAGES,
-        "whisper_models": ["tiny", "base", "small", "medium"],
+        "whisper_models": ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"],
+        "speech_engines": [
+            {
+                "id": "whisper+gemini",
+                "label": "Whisper + Gemini Audio เก็บตกเสียงเบา/เสียงแหบ (แนะนำสูงสุด)",
+            },
+            {
+                "id": "gemini-audio",
+                "label": "Gemini Audio ฟังเสียงจริงทั้งคลิป (สุดยอดสำหรับเสียงแหบ/กระซิบ/เพลงกลบ)",
+            },
+            {
+                "id": "whisper",
+                "label": "Faster-Whisper ออฟไลน์ + ขยายเสียงพูด (ฟรี 100% ไม่ใช้คีย์)",
+            },
+        ],
         "translators": [
             {
                 "id": "gemini-auto",
@@ -256,7 +271,9 @@ def _build_project_from_file(project_id: str, vpath: Path, filename: str) -> Sub
     height = int(meta["height"])
     now = _now_iso()
     auto_roi = auto_roi_for_aspect(width, height)
-    default_tr = "gemini-auto" if check_gemini_available()["available"] else "nllb-600m"
+    has_gem = bool(check_gemini_available()["available"])
+    default_tr = "gemini-auto" if has_gem else "nllb-600m"
+    default_sp = "whisper+gemini" if has_gem else "whisper"
     project = SubtitleProject(
         project_id=project_id,
         video_filename=filename,
@@ -268,7 +285,12 @@ def _build_project_from_file(project_id: str, vpath: Path, filename: str) -> Sub
         has_audio=bool(meta["has_audio"]),
         target_lang="th",
         mode="hybrid",
-        options=ProcessOptions(roi=auto_roi, translator_engine=default_tr),
+        options=ProcessOptions(
+            roi=auto_roi,
+            speech_engine=default_sp,
+            vocal_enhance=True,
+            translator_engine=default_tr,
+        ),
         created_at=now,
         updated_at=now,
     )

@@ -371,5 +371,122 @@ def test_gemini_auto_cascade_failover_and_whole_clip_polish(tmp_path: Path) -> N
             os.environ["GOOGLE_API_KEY"] = old_goog
 
 
+def test_quiet_raspy_vocal_enhancement_and_gap_rescue(tmp_path: Path) -> None:
+    import subprocess
+    from subtranslate.audio_gemini import GeminiAudioTranscriber, encode_audio_slice_mp3
+    from subtranslate.models import ProcessOptions
+    from subtranslate.speech_extractor import (
+        SpeechExtractor,
+        _load_wav_float32,
+        extract_audio_wav,
+        find_energetic_uncovered_gaps,
+    )
+    from subtranslate.translator import clear_gemini_cooldowns, resolve_gemini_api_key
+
+    demo_mp4 = Path(__file__).resolve().parent.parent / "data" / "demo" / "demo_multilingual.mp4"
+    if not demo_mp4.exists():
+        import sys
+        subprocess.run(
+            [sys.executable, str(Path(__file__).resolve().parent.parent / "scripts" / "generate_demo_video.py")],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    assert demo_mp4.exists(), f"Expected demo video at {demo_mp4}"
+
+    # Build a degraded test video where the middle speech (4.2s..8.0s) is attenuated by -26 dB with noise
+    degraded_mp4 = tmp_path / "quiet_raspy_demo.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(demo_mp4),
+            "-filter_complex",
+            (
+                "[0:a]volume='if(between(t,4.2,8.0),0.05,1.0)':eval=frame[v];"
+                "anoisesrc=color=pink:amplitude=0.008:d=12[n];"
+                "[v][n]amix=inputs=2:duration=first[aout]"
+            ),
+            "-map",
+            "0:v",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            str(degraded_mp4),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    # 1. Verify vocal enhancement + sensitive VAD + local rescue captures the -26 dB middle speech
+    extractor = SpeechExtractor()
+    opts_offline = ProcessOptions(
+        mode="speech",
+        speech_engine="whisper",
+        vocal_enhance=True,
+        whisper_model="base",
+        source_lang="en",
+    )
+    segs, detected_lang = extractor.extract(degraded_mp4, opts_offline)
+    assert detected_lang == "en"
+    middle_hits = [s for s in segs if s.end > 4.3 and s.start < 8.1 and len(s.text.strip()) >= 4]
+    assert middle_hits, f"Expected quiet -26 dB middle dialogue to be recovered, got: {segs}"
+
+    # 2. Verify energetic gap detector flags uncovered spoken regions and ignores pure silence
+    enhanced_wav = tmp_path / "enhanced.wav"
+    extract_audio_wav(degraded_mp4, enhanced_wav, vocal_enhance=True)
+    enhanced_audio = _load_wav_float32(enhanced_wav)
+    fake_covered = [
+        SubtitleSegment(id=1, start=0.0, end=3.8, text="first"),
+        SubtitleSegment(id=2, start=8.5, end=12.0, text="last"),
+    ]
+    gaps = find_energetic_uncovered_gaps(fake_covered, enhanced_audio, min_gap_sec=1.5)
+    assert any(g[0] <= 5.0 and g[1] >= 7.0 for g in gaps), f"Expected energetic gap around 4.2..8.0s, got {gaps}"
+
+    silent_wav = tmp_path / "silent.wav"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=16000:cl=mono",
+            "-t",
+            "6",
+            "-acodec",
+            "pcm_s16le",
+            str(silent_wav),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    silent_audio = _load_wav_float32(silent_wav)
+    assert find_energetic_uncovered_gaps([], silent_audio) == []
+
+    # 3. Verify compact MP3 slicing for multimodal Gemini Audio
+    mp3_bytes = encode_audio_slice_mp3(enhanced_wav, 4.0, 8.2)
+    assert 2000 < len(mp3_bytes) < 100_000
+
+    # 4. Live Gemini Audio test (specialized transcribe + multimodal gap rescue)
+    if resolve_gemini_api_key():
+        clear_gemini_cooldowns()
+        gem_audio = GeminiAudioTranscriber()
+        rescued = gem_audio.rescue_gaps(enhanced_wav, [(4.1, 8.2)], source_lang="en")
+        assert rescued, "Expected Gemini Audio / Transcribe to rescue quiet -26 dB gap"
+        assert gem_audio.models_used
+        joined_rescued = " ".join(s.text.lower() for s in rescued)
+        assert any(w in joined_rescued for w in ("subtitles", "thai", "quota", "api", "accurate", "local")), (
+            f"Unexpected rescued transcript: {joined_rescued}"
+        )
+
+
+
 
 
