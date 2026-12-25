@@ -35,15 +35,31 @@ def _silence_rapidocr_loggers() -> None:
 
 
 def _get_rapidocr():
-    """Initialize RapidOCR v3+ (Python 3.8-3.14) with fallback to legacy rapidocr_onnxruntime."""
+    """Initialize RapidOCR v3+ (PP-OCRv4 mobile + max-side cap + CUDA if available) with legacy fallback."""
     global _RAPID_INSTANCE
     with _RAPID_LOCK:
         if _RAPID_INSTANCE is None:
             try:
-                from rapidocr import RapidOCR
+                import os
+                import onnxruntime as ort
+                from rapidocr import ModelType, OCRVersion, RapidOCR
 
-                logger.info("Initializing RapidOCR v3 ONNX engine...")
-                _RAPID_INSTANCE = RapidOCR(params={"Global.log_level": "error"})
+                use_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
+                cpu_threads = max(2, min(8, os.cpu_count() or 4))
+                params: dict[str, object] = {
+                    "Global.log_level": "error",
+                    "Global.use_cls": False,
+                    "EngineConfig.onnxruntime.use_cuda": use_cuda,
+                    "EngineConfig.onnxruntime.intra_op_num_threads": cpu_threads,
+                    "Det.ocr_version": OCRVersion.PPOCRV4,
+                    "Det.model_type": ModelType.MOBILE,
+                    "Det.limit_type": "max",
+                    "Det.limit_side_len": 560,
+                    "Rec.ocr_version": OCRVersion.PPOCRV4,
+                    "Rec.model_type": ModelType.MOBILE,
+                }
+                logger.info("Initializing RapidOCR v3 (PP-OCRv4 mobile, cuda=%s)...", use_cuda)
+                _RAPID_INSTANCE = RapidOCR(params=params)
                 _silence_rapidocr_loggers()
             except ImportError:
                 from rapidocr_onnxruntime import RapidOCR as LegacyRapidOCR
@@ -92,41 +108,57 @@ def _rapidocr_recognize(engine, roi_bgr: np.ndarray) -> list[tuple[list[list[flo
     return []
 
 
+_MORPH_K7 = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
+_MORPH_K3 = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+
+
 def _compute_signature(roi_bgr: np.ndarray) -> np.ndarray:
-    """Compute a compact edge + luminance signature invariant to minor compression noise."""
+    """Compute a foreground subtitle-stroke signature invariant to moving video backgrounds."""
     if roi_bgr.size == 0:
-        return np.zeros((16, 48), dtype=np.float32)
+        return np.zeros(48 * 16, dtype=np.float32)
     h, w = roi_bgr.shape[:2]
-    target_w = 192
-    target_h = max(32, min(96, int(round(h * (target_w / max(1, w))))))
+    target_w = 240
+    target_h = max(36, min(112, int(round(h * (target_w / max(1, w))))))
     small = cv2.resize(roi_bgr, (target_w, target_h), interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (3, 3), 0)
-    edges = cv2.Canny(blurred, 70, 180).astype(np.float32) / 255.0
-    luma = blurred.astype(np.float32) / 255.0
-    return np.concatenate([edges.flatten(), luma.flatten() * 0.5])
+
+    # TopHat + BlackHat isolate thin high-contrast glyph strokes paired with outlines/shadows
+    # while rejecting moving actors, clothes, walls, and camera pans!
+    tophat = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, _MORPH_K7)
+    blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, _MORPH_K7)
+    paired = cv2.min(cv2.dilate(tophat, _MORPH_K3), cv2.dilate(blackhat, _MORPH_K3))
+
+    # Also capture bright un-outlined glyphs inside dark translucent pill boxes
+    pill_bright = np.where((tophat >= 48) & (gray >= 185), tophat, 0).astype(np.uint8)
+    pill_dark = np.where((blackhat >= 48) & (gray <= 70), blackhat, 0).astype(np.uint8)
+    combined = cv2.max(paired, cv2.max(pill_bright, pill_dark))
+
+    _, mask = cv2.threshold(combined, 24, 255, cv2.THRESH_BINARY)
+    grid = cv2.resize(mask, (48, 16), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    return grid.flatten()
+
+
+def _has_subtitle_strokes(sig: np.ndarray) -> bool:
+    """Return True when the morphological stroke signature contains enough glyph energy."""
+    return float(np.sum(sig)) >= 1.15
 
 
 def _signature_diff(sig_a: np.ndarray, sig_b: np.ndarray) -> float:
-    """Compute mean absolute difference focusing on edge transitions."""
+    """Normalized L1 distance across active glyph stroke cells (0.0 when both lack subtitles)."""
     if sig_a.shape != sig_b.shape or sig_a.size == 0:
         return 1.0
-    half = (sig_a.size * 2) // 3
-    edge_diff = float(np.mean(np.abs(sig_a[:half] - sig_b[:half])))
-    luma_diff = float(np.mean(np.abs(sig_a[half:] - sig_b[half:])))
-    return max(edge_diff * 4.0, luma_diff * 2.0)
+    union = float(np.sum(np.maximum(sig_a, sig_b)))
+    if union < 1.15:
+        return 0.0
+    return float(np.sum(np.abs(sig_a - sig_b))) / max(4.5, union)
 
 
 def _has_text_like_edges(roi_bgr: np.ndarray) -> bool:
-    """Fast check to skip completely blank/uniform ROI frames before calling OCR."""
+    """Fast check to skip blank or background-only ROI frames before calling neural OCR."""
     if roi_bgr.size == 0:
         return False
-    gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
-    if float(np.std(gray)) < 6.0:
-        return False
-    edges = cv2.Canny(gray, 80, 180)
-    density = float(np.count_nonzero(edges)) / float(edges.size)
-    return density >= 0.0025
+    sig = _compute_signature(roi_bgr)
+    return _has_subtitle_strokes(sig)
 
 
 def _crop_box(roi_bgr: np.ndarray, box: list[list[float]], pad: int = 8) -> np.ndarray:
@@ -168,9 +200,15 @@ def _read_roi_text(
     roi_bgr: np.ndarray,
     source_lang: str,
     ocr_engine: str = "auto",
+    sig: np.ndarray | None = None,
 ) -> tuple[str, float]:
     """Recognize subtitle text inside an ROI using RapidOCR and/or Tesseract."""
-    if not _has_text_like_edges(roi_bgr):
+    if roi_bgr.size == 0:
+        return "", 0.0
+    if sig is not None:
+        if not _has_subtitle_strokes(sig):
+            return "", 0.0
+    elif not _has_text_like_edges(roi_bgr):
         return "", 0.0
 
     norm_lang = normalize_lang_code(source_lang)
@@ -249,7 +287,7 @@ def _read_roi_text(
             return _clean_ocr_text(joiner.join(words)), round(sum(confs) / len(confs), 3)
         return "", 0.0
 
-    # Default RapidOCR PP-OCRv6 / PP-OCRv4 (ultra fast + sharp CJK & English accuracy)
+    # Default RapidOCR PP-OCRv4 mobile (ultra fast + sharp CJK & English accuracy)
     engine = _get_rapidocr()
     entries = _rapidocr_recognize(engine, roi_bgr)
     if not entries:
@@ -258,7 +296,7 @@ def _read_roi_text(
     items = []
     for box, text, score in entries:
         txt = _clean_ocr_text(text)
-        if not txt or score < 0.55:
+        if not txt or score < 0.58:
             continue
         top_y = min(p[1] for p in box)
         left_x = min(p[0] for p in box)
@@ -273,10 +311,17 @@ def _read_roi_text(
     return _clean_ocr_text(combined), avg_score
 
 
+def _is_in_skip_ranges(t_sec: float, skip_ranges: list[tuple[float, float]]) -> bool:
+    for s, e in skip_ranges:
+        if s <= t_sec <= e:
+            return True
+    return False
+
+
 class HardsubOCRExtractor:
     """Extracts burned-in on-screen subtitles with precise change-bisected timestamps."""
 
-    def __init__(self, diff_threshold: float = 0.035) -> None:
+    def __init__(self, diff_threshold: float = 0.20) -> None:
         self.diff_threshold = diff_threshold
 
     def _read_roi_at_frame(
@@ -324,11 +369,14 @@ class HardsubOCRExtractor:
         video_path: str | Path,
         options: ProcessOptions,
         progress_cb: ProgressCallback | None = None,
+        skip_ranges: list[tuple[float, float]] | None = None,
     ) -> tuple[list[SubtitleSegment], str]:
         """Scan video ROI for burned-in subtitles and return deduplicated segments."""
         cap = cv2.VideoCapture(str(video_path))
         if not cap.isOpened():
             raise RuntimeError(f"Cannot open video for OCR: {video_path}")
+
+        active_skip_ranges = skip_ranges or []
 
         try:
             video_fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
@@ -347,7 +395,7 @@ class HardsubOCRExtractor:
                 progress_cb(
                     "ocr",
                     0.05,
-                    f"กำลังสแกนซับฝังภาพ (OCR ~{video_fps / step:.1f} fps, ROI {options.roi.y1:.2f}-{options.roi.y2:.2f})...",
+                    f"กำลังสแกนซับฝังภาพแบบความเร็วสูง (~{video_fps / step:.1f} fps, ROI {options.roi.y1:.2f}-{options.roi.y2:.2f})...",
                 )
 
             raw_windows: list[RawOCRWindow] = []
@@ -367,6 +415,29 @@ class HardsubOCRExtractor:
             change_points: list[tuple[int, np.ndarray]] = []
 
             while True:
+                # Fast packet advance via cap.grab() on non-sampled frames (skips full RGB/BGR conversion)
+                if dims_synced and (frame_idx % step != 0):
+                    if not cap.grab():
+                        break
+                    frame_idx += 1
+                    continue
+
+                # In Hybrid mode, skip OCR entirely during timestamps already covered by speech dialogue!
+                if dims_synced and active_skip_ranges and _is_in_skip_ranges(frame_idx / video_fps, active_skip_ranges):
+                    if not cap.grab():
+                        break
+                    if prev_idx >= 0 and active_text:
+                        sampled_states.append(
+                            (active_start_idx, frame_idx, active_text, active_conf, active_lang)
+                        )
+                        active_text = ""
+                        active_conf = 0.0
+                        active_lang = ""
+                    prev_sig = None
+                    prev_idx = frame_idx
+                    frame_idx += 1
+                    continue
+
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     break
@@ -377,13 +448,17 @@ class HardsubOCRExtractor:
                         roi_pixels = options.roi.to_pixels(width, height)
                         px1, py1, px2, py2 = roi_pixels
                     dims_synced = True
+
                 if frame_idx % step == 0:
                     roi = frame[py1:py2, px1:px2]
                     sig = _compute_signature(roi)
                     changed = prev_sig is None or _signature_diff(prev_sig, sig) >= self.diff_threshold
                     if changed:
-                        text, conf = _read_roi_text(roi, options.source_lang, options.ocr_engine)
-                        ocr_calls += 1
+                        if _has_subtitle_strokes(sig):
+                            text, conf = _read_roi_text(roi, options.source_lang, options.ocr_engine, sig=sig)
+                            ocr_calls += 1
+                        else:
+                            text, conf = "", 0.0
                         det_lang = (
                             detect_text_language(text, hint=options.source_lang) if text else ""
                         )
@@ -400,13 +475,13 @@ class HardsubOCRExtractor:
                         prev_sig = sig
                     prev_idx = frame_idx
 
-                    if progress_cb and total_frames > 0 and (frame_idx % (step * 8) == 0):
+                    if progress_cb and total_frames > 0 and (frame_idx % (step * 12) == 0):
                         frac = min(0.85, 0.05 + 0.80 * (frame_idx / total_frames))
                         t_now = frame_idx / video_fps
                         progress_cb(
                             "ocr",
                             frac,
-                            f"สแกนซับภาพถึง {t_now:.1f}s / {duration:.1f}s (วิเคราะห์ OCR {ocr_calls} เฟรม)",
+                            f"สแกนซับภาพถึง {t_now:.1f}s / {duration:.1f}s (อ่านข้อความจริง {ocr_calls} ครั้ง)",
                         )
                 frame_idx += 1
 
@@ -475,7 +550,7 @@ class HardsubOCRExtractor:
             raw_windows,
             similarity_threshold=0.80,
             min_duration=0.20,
-            max_gap=0.28,
+            max_gap=0.32,
         )
 
         lang_counts: dict[str, int] = {}
@@ -488,6 +563,6 @@ class HardsubOCRExtractor:
             progress_cb(
                 "ocr",
                 1.0,
-                f"จับซับฝังภาพเสร็จสิ้น ({len(segments)} ช่วงเวลา, OCR {ocr_calls} ครั้ง)",
+                f"จับซับฝังภาพเสร็จสิ้น ({len(segments)} ช่วงเวลา, อ่าน OCR เพียง {ocr_calls} ครั้ง)",
             )
         return segments, dominant_lang

@@ -659,7 +659,7 @@
       translator_engine: refs.translatorSelect.value || "nllb-600m",
       ollama_model: refs.ollamaModelInput.value.trim() || "qwen2.5:7b",
       roi: { ...state.roi },
-      ocr_fps: Number(refs.ocrFpsInput.value) || 10,
+      ocr_fps: Number(refs.ocrFpsInput.value) || 5,
       ocr_engine: refs.ocrEngineSelect.value || "auto",
       opaque_box: Boolean(refs.opaqueBoxCheck && refs.opaqueBoxCheck.checked),
       glossary: parseGlossary(refs.glossaryInput.value),

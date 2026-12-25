@@ -193,13 +193,16 @@ class NLLB200CT2Translator:
         if src_flores == tgt_flores:
             return list(texts)
 
-        from .runtime import is_cuda_runtime_error, mark_cuda_unavailable
+        from .runtime import detect_ct2_device, is_cuda_runtime_error, mark_cuda_unavailable
 
+        dev, _ = detect_ct2_device()
+        eff_beam = 4 if dev == "cuda" else 2
+        eff_batch = 32 if dev == "cuda" else batch_size
         translator, tokenizer, _ = self._load()
 
         results: list[str] = []
-        for i in range(0, len(texts), batch_size):
-            chunk = texts[i : i + batch_size]
+        for i in range(0, len(texts), eff_batch):
+            chunk = texts[i : i + eff_batch]
             token_batches: list[list[str]] = []
             with _TOKENIZER_LOCK:
                 tokenizer.src_lang = src_flores
@@ -210,9 +213,9 @@ class NLLB200CT2Translator:
 
             batch_kwargs = dict(
                 target_prefix=[[tgt_flores]] * len(token_batches),
-                beam_size=4,
+                beam_size=eff_beam,
                 repetition_penalty=1.15,
-                max_decoding_length=200,
+                max_decoding_length=180,
                 batch_type="examples",
             )
             try:
@@ -221,6 +224,7 @@ class NLLB200CT2Translator:
                 if is_cuda_runtime_error(exc):
                     mark_cuda_unavailable(str(exc))
                     translator, tokenizer, _ = self._load(force_cpu=True)
+                    batch_kwargs["beam_size"] = 2
                     outputs = translator.translate_batch(token_batches, **batch_kwargs)
                 else:
                     raise

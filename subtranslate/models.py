@@ -79,7 +79,7 @@ class ProcessOptions(BaseModel):
     ollama_model: str = "qwen2.5:7b"
     ollama_url: str = "http://localhost:11434"
     roi: ROI = Field(default_factory=ROI)
-    ocr_fps: float = Field(default=10.0, ge=1.0, le=30.0)
+    ocr_fps: float = Field(default=5.0, ge=1.0, le=30.0)
     ocr_engine: Literal["auto", "rapidocr", "tesseract"] = "auto"
     max_segment_duration: float = Field(default=5.5, ge=1.0, le=15.0)
     min_segment_duration: float = Field(default=0.65, ge=0.15, le=3.0)

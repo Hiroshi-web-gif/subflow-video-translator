@@ -131,11 +131,13 @@ class SpeechExtractor:
         self._get_model(model_size)
 
     def _transcribe_with_fallback(self, audio_array, whisper_lang: str | None, model_size: str):
+        device, _ = detect_ct2_device()
         model = self._get_model(model_size)
+        beam = 5 if device == "cuda" else 2
         kwargs = dict(
             language=whisper_lang,
-            beam_size=5,
-            best_of=5,
+            beam_size=beam,
+            best_of=beam,
             word_timestamps=True,
             vad_filter=True,
             vad_parameters=dict(
@@ -152,6 +154,8 @@ class SpeechExtractor:
             if is_cuda_runtime_error(exc):
                 mark_cuda_unavailable(str(exc))
                 cpu_model = self._get_model(model_size, force_cpu=True)
+                kwargs["beam_size"] = 2
+                kwargs["best_of"] = 2
                 segments_gen, info = cpu_model.transcribe(audio_array, **kwargs)
                 return list(segments_gen), info
             raise

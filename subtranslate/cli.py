@@ -215,7 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_proc.add_argument("--ollama-model", default="qwen2.5:7b")
     p_proc.add_argument("--ollama-url", default="http://localhost:11434")
     p_proc.add_argument("--roi", type=_parse_roi, default=None, help="Hardsub OCR normalized ROI x1,y1,x2,y2 (auto if omitted)")
-    p_proc.add_argument("--ocr-fps", type=float, default=10.0, help="OCR sampling FPS (default: 10)")
+    p_proc.add_argument("--ocr-fps", type=float, default=5.0, help="OCR sampling FPS (default: 5)")
     p_proc.add_argument("--ocr-engine", choices=["auto", "rapidocr", "tesseract"], default="auto")
     p_proc.add_argument("--formats", default="srt,vtt,ass,json", help="Comma-separated export formats")
     p_proc.add_argument("--variant", choices=["translated", "bilingual", "original"], default="translated")

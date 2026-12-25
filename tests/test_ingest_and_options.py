@@ -232,3 +232,43 @@ def test_probe_video_swaps_dimensions_on_rotation_metadata(tmp_path: Path) -> No
     assert (int(meta["width"]), int(meta["height"])) == (180, 320)
 
 
+def test_ocr_stroke_signature_ignores_moving_background_and_skip_ranges() -> None:
+    import cv2
+    import numpy as np
+    from subtranslate.ocr_extractor import (
+        _compute_signature,
+        _has_subtitle_strokes,
+        _is_in_skip_ranges,
+        _signature_diff,
+    )
+
+    # Two completely different moving-background frames with NO subtitle strokes
+    bg1 = np.zeros((220, 640, 3), dtype=np.uint8)
+    bg2 = np.zeros((220, 640, 3), dtype=np.uint8)
+    cv2.rectangle(bg1, (40, 20), (260, 200), (90, 140, 180), -1)
+    cv2.circle(bg2, (460, 110), 85, (150, 95, 130), -1)
+
+    sig_bg1 = _compute_signature(bg1)
+    sig_bg2 = _compute_signature(bg2)
+    assert not _has_subtitle_strokes(sig_bg1)
+    assert not _has_subtitle_strokes(sig_bg2)
+    assert _signature_diff(sig_bg1, sig_bg2) == 0.0
+
+    # Same hardsub text drawn over two different backgrounds must stay below diff_threshold (0.20)
+    sub1 = bg1.copy()
+    sub2 = bg2.copy()
+    for canvas in (sub1, sub2):
+        cv2.putText(canvas, "Hello World 123", (80, 140), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 0, 0), 7, cv2.LINE_AA)
+        cv2.putText(canvas, "Hello World 123", (80, 140), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (255, 255, 255), 3, cv2.LINE_AA)
+
+    sig_s1 = _compute_signature(sub1)
+    sig_s2 = _compute_signature(sub2)
+    assert _has_subtitle_strokes(sig_s1)
+    assert _signature_diff(sig_s1, sig_s2) < 0.20
+    assert _signature_diff(sig_bg1, sig_s1) > 0.50
+
+    assert _is_in_skip_ranges(2.5, [(1.0, 3.5), (5.0, 8.0)])
+    assert not _is_in_skip_ranges(4.2, [(1.0, 3.5), (5.0, 8.0)])
+
+
+
