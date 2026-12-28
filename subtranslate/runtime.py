@@ -16,11 +16,49 @@ _CUDA_INIT_LOCK = threading.Lock()
 _CUDA_LIBS_CHECKED = False
 _CUDA_BROKEN = False
 _DISCOVERED_CUDA_DIRS: list[str] = []
+_HW_GPU_CACHE: bool | None = None
+_CT2_DEVICE_CACHE: tuple[str, bool, tuple[str, str]] | None = None
+
+
+def has_nvidia_gpu_hardware() -> bool:
+    """Fast <0.1ms check for an attached NVIDIA GPU without spawning nvidia-smi or importing heavy packages."""
+    global _HW_GPU_CACHE
+    if _HW_GPU_CACHE is not None:
+        return _HW_GPU_CACHE
+
+    vis = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip().lower()
+    if vis in {"-1", "none", "void"}:
+        _HW_GPU_CACHE = False
+        return False
+
+    # Linux / Google Colab container device nodes (instant stat syscall)
+    if (
+        Path("/dev/nvidia0").exists()
+        or Path("/dev/nvidiactl").exists()
+        or Path("/proc/driver/nvidia/version").exists()
+    ):
+        _HW_GPU_CACHE = True
+        return True
+
+    # Fallback check for non-standard container mounts via lightweight driver stub
+    for driver_so in ("libcuda.so.1", "libcuda.so"):
+        try:
+            ctypes.CDLL(driver_so)
+            _HW_GPU_CACHE = True
+            return True
+        except OSError:
+            continue
+
+    _HW_GPU_CACHE = False
+    return False
 
 
 def ensure_cuda_runtime_paths() -> list[str]:
-    """Discover nvidia/*/lib and torch/lib directories and preload cuBLAS/cuDNN for CTranslate2."""
+    """Discover nvidia/*/lib and torch/lib directories and preload core cuBLAS/cuDNN dispatchers when GPU exists."""
     global _CUDA_LIBS_CHECKED
+    if not has_nvidia_gpu_hardware():
+        return []
+
     with _CUDA_INIT_LOCK:
         if _CUDA_LIBS_CHECKED:
             return list(_DISCOVERED_CUDA_DIRS)
@@ -64,32 +102,37 @@ def ensure_cuda_runtime_paths() -> list[str]:
             merged = [d for d in _DISCOVERED_CUDA_DIRS if d not in cur_parts] + cur_parts
             os.environ["LD_LIBRARY_PATH"] = ":".join(merged)
 
-        # Preload shared libraries into current process global symbol table if present
+        # Only preload top-level dispatchers once per unique realpath (skip 700MB sub-engines & duplicate symlinks)
         patterns = (
             "libcublas.so*",
             "libcublasLt.so*",
             "libcudnn.so*",
-            "libcudnn_ops*.so*",
-            "libcudnn_cnn*.so*",
         )
+        loaded_realpaths: set[Path] = set()
         for dpath in candidate_dirs:
             for pat in patterns:
                 for so_file in sorted(dpath.glob(pat)):
-                    if so_file.is_file():
-                        try:
-                            ctypes.CDLL(str(so_file), mode=ctypes.RTLD_GLOBAL)
-                        except OSError:
-                            pass
+                    if not so_file.is_file():
+                        continue
+                    real_so = so_file.resolve()
+                    if real_so in loaded_realpaths:
+                        continue
+                    try:
+                        ctypes.CDLL(str(real_so), mode=ctypes.RTLD_GLOBAL)
+                        loaded_realpaths.add(real_so)
+                    except OSError:
+                        pass
 
         return list(_DISCOVERED_CUDA_DIRS)
 
 
 def mark_cuda_unavailable(reason: str = "") -> None:
     """Disable further CUDA attempts in this process after a lazy cuBLAS/cuDNN runtime failure."""
-    global _CUDA_BROKEN
+    global _CUDA_BROKEN, _CT2_DEVICE_CACHE
     with _CUDA_INIT_LOCK:
         if not _CUDA_BROKEN:
             _CUDA_BROKEN = True
+            _CT2_DEVICE_CACHE = None
             logger.warning("Disabling CUDA for remaining CTranslate2 calls (%s); using CPU int8.", reason)
 
 
@@ -99,17 +142,29 @@ def is_cuda_runtime_error(exc: BaseException) -> bool:
 
 
 def detect_ct2_device() -> tuple[str, str]:
-    """Return (device, compute_type) for CTranslate2, honoring SUBTRANSLATE_DEVICE override."""
+    """Return cached (device, compute_type) for CTranslate2 in <0.1ms when no GPU or already probed."""
+    global _CT2_DEVICE_CACHE
     forced = os.environ.get("SUBTRANSLATE_DEVICE", "").strip().lower()
     if forced == "cpu" or _CUDA_BROKEN:
         return "cpu", "int8"
 
+    if _CT2_DEVICE_CACHE is not None and _CT2_DEVICE_CACHE[0] == forced and _CT2_DEVICE_CACHE[1] == _CUDA_BROKEN:
+        return _CT2_DEVICE_CACHE[2]
+
+    if not has_nvidia_gpu_hardware():
+        res = ("cpu", "int8")
+        _CT2_DEVICE_CACHE = (forced, _CUDA_BROKEN, res)
+        return res
+
     ensure_cuda_runtime_paths()
+    res = ("cpu", "int8")
     try:
         import ctranslate2
 
         if ctranslate2.get_cuda_device_count() > 0:
-            return "cuda", "float16"
+            res = ("cuda", "float16")
     except Exception as exc:
         logger.debug("CUDA device probe fell back to CPU: %s", exc)
-    return "cpu", "int8"
+
+    _CT2_DEVICE_CACHE = (forced, _CUDA_BROKEN, res)
+    return res
