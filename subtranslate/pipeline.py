@@ -128,9 +128,41 @@ def extract_and_translate(
     meta = probe_video(vpath)
     duration = float(meta["duration"])
 
-    # Phase 1: extraction (5% -> 62%)
+    # Phase 0: Optional Gemini Vision frame analysis (normal + mature/NSFW classification & scene context)
+    visual_result = None
+    vision_model_used = ""
+    visual_ctx_hint = None
+    from .translator import resolve_gemini_api_key
+    from .vision_gemini import GeminiVisionAnalyzer, visual_result_to_translation_context
+
+    active_gem_key = resolve_gemini_api_key(options.gemini_api_key)
+    if options.visual_analysis and active_gem_key:
+        try:
+            _emit("vision", 4.5, "กำลังวิเคราะห์เนื้อหาในภาพและฉาก (ปกติ / NSFW) ด้วย Gemini Vision...")
+            vis_analyzer = GeminiVisionAnalyzer(
+                api_key=active_gem_key,
+                preferred_model=options.gemini_model,
+            )
+            visual_result = vis_analyzer.analyze_video(
+                vpath,
+                max_frames=options.vision_max_frames,
+                target_lang=options.target_lang,
+                status_cb=lambda m: _emit("vision", 7.0, m),
+            )
+            vision_model_used = visual_result.model_used
+            visual_ctx_hint = visual_result_to_translation_context(visual_result)
+            _emit(
+                "vision",
+                9.5,
+                f"วิเคราะห์ภาพสำเร็จ ({visual_result.rating_label_th} · โมเดล: {vision_model_used})",
+            )
+        except Exception as exc:
+            logger.warning("Gemini Vision frame analysis skipped (%s); continuing with audio/OCR.", exc)
+            _emit("vision", 9.0, f"ข้ามการวิเคราะห์ภาพชั่วคราว ({exc})")
+
+    # Phase 1: extraction (10% -> 64%)
     def _ext_cb(stage: str, frac: float, msg: str) -> None:
-        _emit(stage, 5.0 + frac * 57.0, msg)
+        _emit(stage, 10.0 + frac * 54.0, msg)
 
     speech_model_used = ""
     if options.mode == "speech":
@@ -154,21 +186,27 @@ def extract_and_translate(
         )
         speech_model_used = ", ".join(hy_ext.last_speech_models_used) or ("ocr" if segments else "")
 
-    # Phase 2: translation + whole-clip context polishing (64% -> 96%)
+    # Phase 2: translation + whole-clip context polishing (65% -> 96%)
     translator_model_used = ""
     story_summary = ""
     if segments:
         def _tr_cb(stage: str, frac: float, msg: str) -> None:
-            _emit(stage, 64.0 + frac * 32.0, msg)
+            _emit(stage, 65.0 + frac * 31.0, msg)
 
         tr = SubtitleTranslator()
         segments = tr.translate_segments(
-            segments, options, progress_cb=_tr_cb
+            segments,
+            options,
+            progress_cb=_tr_cb,
+            context_hint=visual_ctx_hint,
         )
         translator_model_used = ", ".join(tr.last_models_used)
         story_summary = tr.last_story_summary
     else:
         _emit("translate", 96.0, "ไม่พบข้อความซับไตเติลในช่วงที่เลือก")
+
+    if not story_summary and visual_result and visual_result.scene_summary:
+        story_summary = f"[{visual_result.rating_label_th}] {visual_result.scene_summary}"
 
     updated = project.model_copy(
         update={
@@ -185,7 +223,9 @@ def extract_and_translate(
             "burned_video_path": None,
             "speech_model_used": speech_model_used,
             "translator_model_used": translator_model_used,
+            "vision_model_used": vision_model_used,
             "story_summary": story_summary,
+            "visual_analysis": visual_result,
             "updated_at": _now_iso(),
         }
     )

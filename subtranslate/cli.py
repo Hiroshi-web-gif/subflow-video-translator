@@ -65,6 +65,8 @@ def cmd_process(args: argparse.Namespace) -> int:
             whisper_model=args.whisper_model,
             translator_engine=args.translator,
             gemini_model=args.gemini_model,
+            visual_analysis=not args.no_visual_analysis,
+            vision_max_frames=args.vision_frames,
             ollama_model=args.ollama_model,
             ollama_url=args.ollama_url,
             roi=roi,
@@ -139,6 +141,7 @@ def cmd_inbox(args: argparse.Namespace) -> int:
                 vocal_enhance=not args.no_vocal_enhance,
                 whisper_model=args.whisper_model,
                 translator_engine=args.translator,
+                visual_analysis=not args.no_visual_analysis,
                 roi=roi,
                 bilingual=args.bilingual,
                 opaque_box=args.opaque_box,
@@ -164,6 +167,58 @@ def cmd_inbox(args: argparse.Namespace) -> int:
             errors += 1
             print(f"ERROR {vp.name}: {exc}")
     return 1 if errors else 0
+
+
+def cmd_vision(args: argparse.Namespace) -> int:
+    import tempfile
+    from .vision_gemini import GeminiVisionAnalyzer
+
+    target = args.input
+    temp_dir_ctx = None
+    try:
+        if is_http_url(target):
+            temp_dir_ctx = tempfile.TemporaryDirectory(prefix="subtrans_vis_")
+            print(f"Downloading media from URL: {target} ...", flush=True)
+            dl_path, _ = download_video_from_url(target, Path(temp_dir_ctx.name))
+            target = str(dl_path)
+
+        analyzer = GeminiVisionAnalyzer(preferred_model=args.gemini_model)
+        result = analyzer.analyze_media(
+            target,
+            max_frames=args.frames,
+            custom_prompt=args.prompt or "",
+            target_lang=args.target_lang,
+            status_cb=lambda m: print(f"  [vision] {m}", flush=True),
+        )
+        print(f"\n=== Gemini Vision Analysis ({result.model_used}) ===")
+        print(f"ระดับเนื้อหา : {result.rating_label_th} (NSFW={result.is_nsfw})")
+        if result.safety_tags:
+            print(f"แท็กเนื้อหา  : {', '.join(result.safety_tags)}")
+        if result.scene_summary:
+            print(f"สรุปภาพ/ฉาก  : {result.scene_summary}")
+        if result.characters:
+            print(f"ตัวละคร/บุคคล: {result.characters}")
+        if result.pronoun_and_tone_guide:
+            print(f"สรรพนาม/โทน  : {result.pronoun_and_tone_guide}")
+        if result.on_screen_text:
+            print(f"ข้อความในภาพ : {result.on_screen_text}")
+        if result.timeline_scenes:
+            print("\nลำดับภาพตามช่วงเวลา:")
+            for cue in result.timeline_scenes:
+                print(f"  [{cue.time_label} | {cue.rating}] {cue.description}")
+
+        if args.json_out:
+            out_p = Path(args.json_out).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(
+                json.dumps(result.model_dump(), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            print(f"\nSaved JSON report to: {out_p}")
+        return 0
+    finally:
+        if temp_dir_ctx is not None:
+            temp_dir_ctx.cleanup()
 
 
 def cmd_models(args: argparse.Namespace) -> int:
@@ -219,7 +274,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="subtranslate",
-        description="Video timestamp extractor & context-polished Thai subtitle studio (Multi-Model Gemini Cascade + Offline NLLB).",
+        description="Video timestamp extractor, Gemini Vision normal/NSFW scene analyzer, & Thai subtitle studio.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -239,6 +294,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_proc.add_argument("--whisper-model", choices=wh_choices, default="auto")
     p_proc.add_argument("--translator", choices=tr_choices, default="gemini-auto" if has_gem else "nllb-600m")
     p_proc.add_argument("--gemini-model", default="auto", help="Optional starting Gemini model ID (default: auto cascade)")
+    p_proc.add_argument("--no-visual-analysis", action="store_true", help="Disable Gemini Vision normal/NSFW scene analysis")
+    p_proc.add_argument("--vision-frames", type=int, default=6, help="Max video keyframes for Gemini Vision (default: 6)")
     p_proc.add_argument("--ollama-model", default="qwen2.5:7b")
     p_proc.add_argument("--ollama-url", default="http://localhost:11434")
     p_proc.add_argument("--roi", type=_parse_roi, default=None, help="Hardsub OCR normalized ROI x1,y1,x2,y2 (auto if omitted)")
@@ -263,10 +320,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_inb.add_argument("--no-vocal-enhance", action="store_true")
     p_inb.add_argument("--whisper-model", choices=wh_choices, default="auto")
     p_inb.add_argument("--translator", choices=tr_choices, default="gemini-auto" if has_gem else "nllb-600m")
+    p_inb.add_argument("--no-visual-analysis", action="store_true")
     p_inb.add_argument("--bilingual", action="store_true")
     p_inb.add_argument("--opaque-box", action="store_true")
     p_inb.add_argument("--burn-video", action="store_true", default=True)
     p_inb.set_defaults(func=cmd_inbox)
+
+    p_vis = sub.add_parser("vision", help="Analyze an image or video (both normal and NSFW content) with Gemini Vision")
+    p_vis.add_argument("input", help="Path to an image (.jpg/.png/.webp), video (.mp4/.mov/.mkv), or http(s) URL")
+    p_vis.add_argument("--frames", type=int, default=6, help="Max keyframes to sample if input is a video (default: 6)")
+    p_vis.add_argument("--gemini-model", default="auto", help="Preferred Gemini Vision model ID (default: auto cascade)")
+    p_vis.add_argument("--target-lang", default="th", help="Language for visual report (default: th)")
+    p_vis.add_argument("--prompt", default="", help="Optional extra question or focus for Gemini Vision")
+    p_vis.add_argument("--json-out", default=None, help="Optional file path to save structured JSON analysis")
+    p_vis.set_defaults(func=cmd_vision)
 
     p_mod = sub.add_parser("models", help="Download and smoke-test offline / Gemini models")
     p_mod.add_argument("--whisper", dest="whisper_model", choices=["skip"] + wh_choices, default="base")

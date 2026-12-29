@@ -85,7 +85,7 @@ def test_colab_notebook_valid_nbformat_and_python_syntax() -> None:
     nb = json.loads(nb_path.read_text(encoding="utf-8"))
     assert nb.get("nbformat") == 4
     code_cells = [c for c in nb.get("cells", []) if c.get("cell_type") == "code"]
-    assert len(code_cells) == 3
+    assert len(code_cells) == 4
 
     for idx, cell in enumerate(code_cells, start=1):
         assert cell.get("metadata", {}).get("cellView") == "form"
@@ -689,3 +689,103 @@ def test_fast_gpu_cpu_detection_and_colab_no_forced_gpu_queue(monkeypatch: pytes
     rc = cli_main(["models", "--whisper", "skip", "--translator", "gemini-auto"])
     assert rc == 0
     assert (time.perf_counter() - t_cli) < 0.25
+
+
+def test_gemini_vision_normal_and_nsfw_classification_and_failover(tmp_path: Path) -> None:
+    import cv2
+    import numpy as np
+    from fastapi.testclient import TestClient
+    from subtranslate.server import app
+    from subtranslate.translator import clear_gemini_cooldowns, resolve_gemini_api_key
+    from subtranslate.vision_gemini import (
+        GEMINI_SAFETY_SETTINGS_BLOCK_NONE,
+        GEMINI_SAFETY_SETTINGS_OFF,
+        ContentBlockedError,
+        GeminiVisionAnalyzer,
+        ProhibitedContentError,
+        sample_video_keyframes,
+        visual_result_to_translation_context,
+    )
+
+    # 1. Verify official configurable safetySettings include SEXUALLY_EXPLICIT / HARASSMENT / HATE_SPEECH / DANGEROUS_CONTENT
+    cats_off = {item["category"] for item in GEMINI_SAFETY_SETTINGS_OFF}
+    cats_bn = {item["category"] for item in GEMINI_SAFETY_SETTINGS_BLOCK_NONE}
+    assert "HARM_CATEGORY_SEXUALLY_EXPLICIT" in cats_off
+    assert cats_off == cats_bn
+
+    # Create a synthetic test image
+    img_path = tmp_path / "scene_test.jpg"
+    canvas = np.zeros((240, 360, 3), dtype=np.uint8)
+    canvas[:] = (45, 70, 120)
+    cv2.putText(canvas, "OFFICE MEETING", (35, 130), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
+    cv2.imwrite(str(img_path), canvas)
+
+    # 2. Verify per-model configurable safety block rotates to next Gemini model & parses NSFW 18+ accurately
+    clear_gemini_cooldowns()
+    vis_mock = GeminiVisionAnalyzer(api_key="AIzaDummyVisionKey", model_chain=["strict-model", "open-model"])
+    tried_vis: list[str] = []
+
+    def fake_single_vis(
+        model_id: str, sys_p: str, usr_p: str, frames: list[tuple[float, str]]
+    ) -> dict[str, object]:
+        tried_vis.append(model_id)
+        if model_id == "strict-model":
+            raise ContentBlockedError("blocked:SAFETY")
+        return {
+            "content_rating": "nsfw",
+            "is_nsfw": True,
+            "safety_tags": ["adult_romance", "bedroom_scene"],
+            "scene_summary": "ฉากโรแมนติกสำหรับผู้ใหญ่ในห้องนอนยามค่ำคืน",
+            "characters": "ชายหนุ่มและหญิงสาวคู่รักสนทนาใกล้ชิด",
+            "pronoun_and_tone_guide": "ใช้สรรพนาม พี่/หนู หรือ ผม/เธอ โทนใกล้ชิดเร่าร้อน",
+            "on_screen_text": "",
+            "timeline_scenes": [{"timestamp": 0.0, "description": "ฉากห้องนอนแสงสลัว", "rating": "nsfw"}],
+        }
+
+    vis_mock._call_single_vision_model = fake_single_vis  # type: ignore[method-assign]
+    nsfw_res = vis_mock.analyze_image(img_path)
+    assert tried_vis == ["strict-model", "open-model"]
+    assert nsfw_res.content_rating == "nsfw"
+    assert nsfw_res.is_nsfw is True
+    assert "NSFW" in nsfw_res.rating_label_th
+    tr_ctx = visual_result_to_translation_context(nsfw_res)
+    assert tr_ctx is not None and tr_ctx["is_nsfw"] is True
+    assert "ห้องนอน" in str(tr_ctx["visual_scene_summary"])
+
+    # 3. Verify ProhibitedContentError (platform-level non-configurable illegal harm) is NEVER bypassed or retried
+    vis_prohibited = GeminiVisionAnalyzer(api_key="AIzaDummyVisionKey", model_chain=["m1", "m2"])
+    p_calls: list[str] = []
+
+    def fake_prohibited(
+        model_id: str, sys_p: str, usr_p: str, frames: list[tuple[float, str]]
+    ) -> dict[str, object]:
+        p_calls.append(model_id)
+        raise ProhibitedContentError("PROHIBITED_CONTENT")
+
+    vis_prohibited._call_single_vision_model = fake_prohibited  # type: ignore[method-assign]
+    with pytest.raises(ProhibitedContentError):
+        vis_prohibited.analyze_image(img_path)
+    assert p_calls == ["m1"], "ProhibitedContentError must stop immediately without cascading"
+
+    # 4. Verify video keyframe sampling & live Gemini Vision API + FastAPI /api/vision/analyze endpoint
+    demo_mp4 = Path(__file__).resolve().parent.parent / "data" / "demo" / "demo_multilingual.mp4"
+    assert demo_mp4.exists()
+    sampled = sample_video_keyframes(demo_mp4, max_frames=4)
+    assert 2 <= len(sampled) <= 4
+
+    if resolve_gemini_api_key():
+        clear_gemini_cooldowns()
+        client = TestClient(app)
+        with img_path.open("rb") as fp:
+            r_vis = client.post(
+                "/api/vision/analyze",
+                files={"file": ("scene_test.jpg", fp.read(), "image/jpeg")},
+                data={"target_lang": "th"},
+            )
+        assert r_vis.status_code == 200, r_vis.text
+        vis_json = r_vis.json()
+        assert vis_json["content_rating"] in {"normal", "suggestive", "nsfw", "violence"}
+        assert vis_json["is_nsfw"] is False
+        assert vis_json["model_used"]
+        assert len(vis_json["scene_summary"]) >= 4
+

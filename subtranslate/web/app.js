@@ -64,6 +64,7 @@
     targetLangSelect: el("targetLangSelect"),
     speechEngineSelect: el("speechEngineSelect"),
     vocalEnhanceCheck: el("vocalEnhanceCheck"),
+    visualAnalysisCheck: el("visualAnalysisCheck"),
     whisperModelSelect: el("whisperModelSelect"),
     translatorSelect: el("translatorSelect"),
     geminiConfigField: el("geminiConfigField"),
@@ -80,6 +81,10 @@
     progressFill: el("progressFill"),
     progressMsg: el("progressMsg"),
     errorBox: el("errorBox"),
+    visionPromptInput: el("visionPromptInput"),
+    analyzeProjectVisionBtn: el("analyzeProjectVisionBtn"),
+    visionMediaInput: el("visionMediaInput"),
+    visionReportBox: el("visionReportBox"),
     exportToggleBtn: el("exportToggleBtn"),
     exportVariantSelect: el("exportVariantSelect"),
     opaqueBoxCheck: el("opaqueBoxCheck"),
@@ -211,7 +216,9 @@
   function syncTranslatorFields() {
     const val = refs.translatorSelect.value || "";
     const spVal = (refs.speechEngineSelect && refs.speechEngineSelect.value) || "";
+    const visOn = Boolean(refs.visualAnalysisCheck && refs.visualAnalysisCheck.checked);
     const needsGem =
+      visOn ||
       val.startsWith("gemini-") ||
       (state.mode !== "ocr" && (spVal === "whisper+gemini" || spVal === "gemini-audio"));
     if (refs.geminiConfigField) {
@@ -308,14 +315,73 @@
       .join("");
   }
 
+  function ratingBadgeHtml(vis) {
+    if (!vis) return "";
+    const r = vis.content_rating || "normal";
+    const icon = r === "nsfw" ? "🔞" : r === "suggestive" ? "🟡" : r === "violence" ? "🟠" : "🟢";
+    const label = vis.rating_label_th || r.toUpperCase();
+    return `<span class="rating-badge ${escapeHtml(r)}">${icon} ${escapeHtml(label)}</span>`;
+  }
+
+  function renderVisionReport(vis, headingName = "") {
+    if (!refs.visionReportBox) return;
+    if (!vis) {
+      refs.visionReportBox.hidden = true;
+      refs.visionReportBox.innerHTML = "";
+      return;
+    }
+    const rows = [];
+    const titlePrefix = headingName ? `<strong>${escapeHtml(headingName)}</strong> · ` : "";
+    rows.push(
+      `<div>${titlePrefix}${ratingBadgeHtml(vis)} ${
+        vis.model_used ? `<span class="mono">(${escapeHtml(vis.model_used)})</span>` : ""
+      }</div>`
+    );
+    if (vis.scene_summary) {
+      rows.push(`<p><strong>🖼️ สรุปเนื้อหาภาพ/ฉาก:</strong> ${escapeHtml(vis.scene_summary)}</p>`);
+    }
+    if (vis.characters) {
+      rows.push(`<p><strong>👤 ตัวละคร/บุคคล:</strong> ${escapeHtml(vis.characters)}</p>`);
+    }
+    if (vis.pronoun_and_tone_guide) {
+      rows.push(`<p><strong>🗣️ สรรพนามและโทนซับไทย:</strong> ${escapeHtml(vis.pronoun_and_tone_guide)}</p>`);
+    }
+    if (vis.on_screen_text) {
+      rows.push(`<p><strong>🔤 ข้อความในภาพ:</strong> ${escapeHtml(vis.on_screen_text)}</p>`);
+    }
+    if (Array.isArray(vis.safety_tags) && vis.safety_tags.length > 0) {
+      rows.push(`<p><strong>🏷️ แท็ก:</strong> <span class="mono">${escapeHtml(vis.safety_tags.join(", "))}</span></p>`);
+    }
+    if (Array.isArray(vis.timeline_scenes) && vis.timeline_scenes.length > 0) {
+      const items = vis.timeline_scenes
+        .map(
+          (c) =>
+            `<li><span class="mono">[${escapeHtml(c.time_label || "00:00")} · ${escapeHtml(c.rating || "normal")}]</span> ${escapeHtml(c.description)}</li>`
+        )
+        .join("");
+      rows.push(`<div><strong>⏱️ ลำดับภาพตามเวลา:</strong><ul class="vision-timeline">${items}</ul></div>`);
+    }
+    refs.visionReportBox.innerHTML = rows.join("");
+    refs.visionReportBox.hidden = false;
+  }
+
   function renderAiContextBanner(proj) {
     if (!refs.aiContextBanner) return;
-    if (!proj || (!proj.speech_model_used && !proj.translator_model_used && !proj.story_summary)) {
+    if (
+      !proj ||
+      (!proj.speech_model_used && !proj.translator_model_used && !proj.vision_model_used && !proj.story_summary && !proj.visual_analysis)
+    ) {
       refs.aiContextBanner.hidden = true;
       refs.aiContextBanner.innerHTML = "";
       return;
     }
     const parts = [];
+    if (proj.visual_analysis) {
+      parts.push(ratingBadgeHtml(proj.visual_analysis));
+    }
+    if (proj.vision_model_used) {
+      parts.push(`<span>👁️ วิเคราะห์ภาพ: <strong>${escapeHtml(proj.vision_model_used)}</strong></span>`);
+    }
     if (proj.speech_model_used) {
       parts.push(`<span>🎙️ จับเสียง: <strong>${escapeHtml(proj.speech_model_used)}</strong></span>`);
     }
@@ -547,6 +613,9 @@
       if (typeof proj.options.vocal_enhance === "boolean" && refs.vocalEnhanceCheck) {
         refs.vocalEnhanceCheck.checked = proj.options.vocal_enhance;
       }
+      if (typeof proj.options.visual_analysis === "boolean" && refs.visualAnalysisCheck) {
+        refs.visualAnalysisCheck.checked = proj.options.visual_analysis;
+      }
       if (proj.options.whisper_model) {
         refs.whisperModelSelect.value = proj.options.whisper_model;
       }
@@ -585,6 +654,12 @@
     }
 
     refs.processBtn.disabled = false;
+    if (refs.analyzeProjectVisionBtn) {
+      refs.analyzeProjectVisionBtn.disabled = false;
+    }
+    if (proj.visual_analysis) {
+      renderVisionReport(proj.visual_analysis, proj.video_filename);
+    }
     setDirty(false);
     renderSegments();
     showError("");
@@ -714,6 +789,7 @@
       target_lang: refs.targetLangSelect.value || "th",
       speech_engine: (refs.speechEngineSelect && refs.speechEngineSelect.value) || "whisper+gemini",
       vocal_enhance: refs.vocalEnhanceCheck ? Boolean(refs.vocalEnhanceCheck.checked) : true,
+      visual_analysis: refs.visualAnalysisCheck ? Boolean(refs.visualAnalysisCheck.checked) : true,
       whisper_model: refs.whisperModelSelect.value || "auto",
       translator_engine: refs.translatorSelect.value || "gemini-auto",
       gemini_model: "auto",
@@ -725,6 +801,63 @@
       opaque_box: Boolean(refs.opaqueBoxCheck && refs.opaqueBoxCheck.checked),
       glossary: parseGlossary(refs.glossaryInput.value),
     };
+  }
+
+  async function analyzeCurrentProjectVision() {
+    if (!state.project) return;
+    showError("");
+    if (refs.analyzeProjectVisionBtn) refs.analyzeProjectVisionBtn.disabled = true;
+    showToast("👁️ กำลังวิเคราะห์เนื้อหาในภาพ/ฉาก (ปกติ & NSFW) ด้วย Gemini Vision...", 5000);
+    try {
+      const res = await fetch(`/api/projects/${state.project.project_id}/analyze-vision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          gemini_api_key: (refs.geminiApiKeyInput && refs.geminiApiKeyInput.value.trim()) || "",
+          gemini_model: "auto",
+          max_frames: 6,
+          custom_prompt: (refs.visionPromptInput && refs.visionPromptInput.value.trim()) || "",
+          target_lang: refs.targetLangSelect.value || "th",
+        }),
+      });
+      const updated = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(updated.detail || "วิเคราะห์ภาพไม่สำเร็จ");
+      state.project = updated;
+      renderAiContextBanner(updated);
+      renderVisionReport(updated.visual_analysis, updated.video_filename);
+      showToast("วิเคราะห์เนื้อหาในภาพสำเร็จ!");
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      if (refs.analyzeProjectVisionBtn) refs.analyzeProjectVisionBtn.disabled = false;
+    }
+  }
+
+  async function analyzeUploadedVisionMedia(file) {
+    if (!file) return;
+    showError("");
+    showToast(`👁️ กำลังวิเคราะห์ ${file.name} ด้วย Gemini Vision...`, 6000);
+    if (refs.visionReportBox) {
+      refs.visionReportBox.hidden = false;
+      refs.visionReportBox.innerHTML = `<p>⏳ กำลังส่งภาพเข้าชุดโมเดล Gemini Vision (รองรับทั้งเนื้อหาปกติ &amp; NSFW)...</p>`;
+    }
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("gemini_api_key", (refs.geminiApiKeyInput && refs.geminiApiKeyInput.value.trim()) || "");
+      fd.append("gemini_model", "auto");
+      fd.append("max_frames", "6");
+      fd.append("custom_prompt", (refs.visionPromptInput && refs.visionPromptInput.value.trim()) || "");
+      fd.append("target_lang", (refs.targetLangSelect && refs.targetLangSelect.value) || "th");
+      const res = await fetch("/api/vision/analyze", { method: "POST", body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "วิเคราะห์รูปภาพ/คลิปไม่สำเร็จ");
+      renderVisionReport(data, file.name);
+      showToast(`วิเคราะห์ ${file.name} เสร็จสมบูรณ์!`);
+    } catch (err) {
+      if (refs.visionReportBox) refs.visionReportBox.hidden = true;
+      showError(err.message);
+    }
   }
 
   function renderProgress(status) {
@@ -1036,6 +1169,19 @@
     refs.translatorSelect.addEventListener("change", syncTranslatorFields);
     if (refs.speechEngineSelect) {
       refs.speechEngineSelect.addEventListener("change", syncTranslatorFields);
+    }
+    if (refs.visualAnalysisCheck) {
+      refs.visualAnalysisCheck.addEventListener("change", syncTranslatorFields);
+    }
+    if (refs.analyzeProjectVisionBtn) {
+      refs.analyzeProjectVisionBtn.addEventListener("click", analyzeCurrentProjectVision);
+    }
+    if (refs.visionMediaInput) {
+      refs.visionMediaInput.addEventListener("change", (ev) => {
+        const f = ev.target.files && ev.target.files[0];
+        if (f) analyzeUploadedVisionMedia(f);
+        ev.target.value = "";
+      });
     }
 
     refs.toggleRoiBtn.addEventListener("click", () => setRoiVisible(!state.roiVisible));
