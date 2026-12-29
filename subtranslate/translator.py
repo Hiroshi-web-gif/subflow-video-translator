@@ -460,6 +460,19 @@ class GeminiCascadeTranslator:
             return base + 4.0
         return base
 
+    _SAFETY_OFF = [
+        {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "OFF"},
+        {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "OFF"},
+        {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "OFF"},
+        {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "OFF"},
+    ]
+    _SAFETY_BLOCK_NONE = [
+        {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+        {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+        {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+        {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+    ]
+
     def _call_native_rest(self, model_id: str, system_prompt: str, user_json: str, timeout: float) -> dict[str, object]:
         url = f"{self.NATIVE_BASE_URL}/{model_id}:generateContent"
         is_gemma = model_id.startswith("gemma-")
@@ -477,37 +490,36 @@ class GeminiCascadeTranslator:
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"role": "user", "parts": [{"text": user_json}]}],
                 "generationConfig": gen_cfg,
+                "safetySettings": self._SAFETY_OFF,
             }
 
-        resp = httpx.post(
-            url,
-            headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-            json=payload,
-            timeout=timeout,
-        )
+        headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
+        resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
         if resp.status_code == 400 and not is_gemma:
             low = resp.text.lower()
-            if "thinking" in low:
+            if "safety" in low or "threshold" in low or "harm_category" in low:
+                payload["safetySettings"] = self._SAFETY_BLOCK_NONE
+                resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+                if resp.status_code == 400 and ("safety" in resp.text.lower() or "threshold" in resp.text.lower()):
+                    payload.pop("safetySettings", None)
+                    resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+            if resp.status_code == 400 and "thinking" in resp.text.lower():
                 payload["generationConfig"] = {"responseMimeType": "application/json"}
-                resp = httpx.post(
-                    url,
-                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-                    json=payload,
-                    timeout=timeout,
-                )
+                resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
             if resp.status_code == 400 and "json" in resp.text.lower():
                 payload.pop("generationConfig", None)
-                resp = httpx.post(
-                    url,
-                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-                    json=payload,
-                    timeout=timeout,
-                )
+                resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
         resp.raise_for_status()
         data = resp.json()
+        block_reason = str((data.get("promptFeedback") or {}).get("blockReason") or "").upper()
+        if block_reason == "PROHIBITED_CONTENT":
+            raise ValueError("เนื้อหานี้ถูกระงับตามนโยบายความปลอดภัยขั้นสูงสุดของแพลตฟอร์ม (PROHIBITED_CONTENT)")
         candidates = data.get("candidates") or []
         if not candidates:
-            raise RuntimeError(f"Gemini {model_id} returned no candidates")
+            raise RuntimeError(f"Gemini {model_id} returned no candidates ({block_reason or 'blocked'})")
+        finish_reason = str(candidates[0].get("finishReason") or "").upper()
+        if finish_reason == "PROHIBITED_CONTENT":
+            raise ValueError("เนื้อหานี้ถูกระงับตามนโยบายความปลอดภัยขั้นสูงสุดของแพลตฟอร์ม (PROHIBITED_CONTENT)")
         parts = (candidates[0].get("content") or {}).get("parts") or []
         text_chunks = [str(p.get("text") or "") for p in parts if not p.get("thought") and p.get("text")]
         if not text_chunks and parts:
@@ -893,6 +905,7 @@ class GeminiCascadeTranslator:
         glossary: dict[str, str] | None = None,
         batch_size: int = 45,
         timestamps: list[str] | None = None,
+        visual_context: dict[str, object] | None = None,
         progress_cb: ProgressCallback | None = None,
     ) -> list[str]:
         """Whole-clip context analysis -> contextual translation -> Thai subtitle polishing with multi-model failover."""
@@ -901,6 +914,9 @@ class GeminiCascadeTranslator:
 
         n = len(texts)
         merged_glossary = dict(glossary or {})
+        vis_ctx = dict(visual_context) if isinstance(visual_context, dict) and visual_context else None
+        if vis_ctx and not self.story_context:
+            self.story_context = {"visual_scene": vis_ctx}
 
         def _emit(frac: float, msg: str) -> None:
             if progress_cb:
@@ -909,11 +925,13 @@ class GeminiCascadeTranslator:
         # Case A: Single-line quick re-translation (still draft + polish in 1 call)
         if n == 1:
             _emit(0.30, "กำลังแปลและเกลาสำนวนด้วยชุดโมเดล Gemini...")
-            payload = {
+            payload: dict[str, object] = {
                 "source_language": src_lang,
                 "story_context": self.story_context or {"tone": "ธรรมชาติ กระชับ เหมาะกับซับวิดีโอ"},
                 "items": [{"id": 0, "text": texts[0]}],
             }
+            if vis_ctx:
+                payload["visual_scene_context"] = vis_ctx
             parsed, used_m = self._request_with_cascade(
                 self._build_batch_draft_and_polish_prompt(tgt_lang, merged_glossary),
                 json.dumps(payload, ensure_ascii=False),
@@ -925,7 +943,7 @@ class GeminiCascadeTranslator:
 
         # Case B: Short / Medium clip (<= 60 lines — most 1-5 min videos)
         # Dedicated 2-Pass Pipeline:
-        #   Pass 1: Read ENTIRE clip -> story_context + contextual draft
+        #   Pass 1: Read ENTIRE clip (+ visual_scene_context) -> story_context + contextual draft
         #   Pass 2: Senior Thai Copy-Editor reads story_context + ALL lines -> polished Thai subtitles!
         if n <= 60:
             _emit(0.15, f"ขั้นที่ 1/2: กำลังอ่านบริบทคลิปทั้งหมด ({n} บรรทัด) วิเคราะห์ตัวละครและแปลร่าง...")
@@ -936,13 +954,19 @@ class GeminiCascadeTranslator:
                     entry["time"] = timestamps[idx]
                 items_in.append(entry)
 
+            p1_req: dict[str, object] = {"source_language": src_lang, "items": items_in}
+            if vis_ctx:
+                p1_req["visual_scene_context"] = vis_ctx
+
             p1_parsed, m1 = self._request_with_cascade(
                 self._build_context_and_draft_prompt(tgt_lang, merged_glossary),
-                json.dumps({"source_language": src_lang, "items": items_in}, ensure_ascii=False),
+                json.dumps(p1_req, ensure_ascii=False),
                 status_cb=lambda m: _emit(0.25, m),
             )
             ctx = p1_parsed.get("story_context")
             if isinstance(ctx, dict):
+                if vis_ctx:
+                    ctx = {**ctx, "visual_scene": vis_ctx}
                 self.story_context = ctx
                 auto_g = ctx.get("auto_glossary")
                 if isinstance(auto_g, dict):
@@ -981,18 +1005,23 @@ class GeminiCascadeTranslator:
                 return self._recover_missed_lines(texts, drafts, src_lang, tgt_lang, merged_glossary)
 
         # Case C: Long video (> 60 lines)
-        # Pass 1: Read ENTIRE transcript to build unified story_context + pronoun sheet + auto_glossary
+        # Pass 1: Read ENTIRE transcript (+ visual_scene_context) to build unified story_context + pronoun sheet
         _emit(0.10, f"ขั้นที่ 1/2: กำลังอ่านบริบทคลิปยาวทั้งหมด ({n} บรรทัด) เพื่อกำหนดโทนและสรรพนาม...")
         sample_step = max(1, n // 240)
         script_preview = [
             f"[{i}] {texts[i]}" for i in range(0, n, sample_step)
         ]
+        long_req: dict[str, object] = {"total_lines": n, "script": script_preview}
+        if vis_ctx:
+            long_req["visual_scene_context"] = vis_ctx
         ctx_parsed, m_ctx = self._request_with_cascade(
             self._build_whole_clip_analysis_prompt(tgt_lang, merged_glossary),
-            json.dumps({"total_lines": n, "script": script_preview}, ensure_ascii=False),
+            json.dumps(long_req, ensure_ascii=False),
             status_cb=lambda m: _emit(0.15, m),
         )
         if isinstance(ctx_parsed, dict):
+            if vis_ctx:
+                ctx_parsed = {**ctx_parsed, "visual_scene": vis_ctx}
             self.story_context = ctx_parsed
             auto_g = ctx_parsed.get("auto_glossary")
             if isinstance(auto_g, dict):
@@ -1166,9 +1195,10 @@ class SubtitleTranslator:
         is_gemini = engine in GEMINI_ENGINES
 
         if is_gemini:
-            # Scope Gemini cache by whole-clip digest so context-polished translations match each video's story
+            # Scope Gemini cache by whole-clip + visual-context digest so polished translations match scene & story
+            vis_sig = json.dumps(context_hint, ensure_ascii=False, sort_keys=True) if context_hint else ""
             clip_digest = hashlib.sha256(
-                "\n".join(s.text.strip() for s in segments).encode("utf-8")
+                ("\n".join(s.text.strip() for s in segments) + "|" + vis_sig).encode("utf-8")
             ).hexdigest()[:10]
             model_id = f"{engine}:{(options.gemini_model or 'auto').strip()}:v3polish:{clip_digest}"
         elif engine == "ollama":
@@ -1246,6 +1276,7 @@ class SubtitleTranslator:
                     tgt_lang=tgt_norm,
                     glossary=options.glossary,
                     timestamps=ts_all,
+                    visual_context=context_hint,
                     progress_cb=progress_cb,
                 )
                 self.last_models_used = list(gem.models_used)

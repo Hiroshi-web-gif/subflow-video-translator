@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -35,8 +35,9 @@ from .models import (
     ProcessOptions,
     SubtitleProject,
     SubtitleSegment,
+    VisualAnalysisResult,
 )
-from .pipeline import extract_and_translate, probe_video
+from .pipeline import VIDEO_EXTENSIONS, extract_and_translate, probe_video
 from .runtime import detect_ct2_device
 from .segmenter import ensure_non_overlapping, shift_segments
 from . import __version__
@@ -45,6 +46,13 @@ from .translator import (
     SubtitleTranslator,
     check_gemini_available,
     check_ollama_available,
+)
+from .vision_gemini import (
+    GEMINI_VISION_MODELS,
+    IMAGE_EXTENSIONS,
+    GeminiVisionAnalyzer,
+    ProhibitedContentError,
+    visual_result_to_translation_context,
 )
 
 logger = logging.getLogger(__name__)
@@ -236,6 +244,7 @@ def api_capabilities() -> dict[str, object]:
             },
         ],
         "gemini": gemini,
+        "vision_models": ["auto", *GEMINI_VISION_MODELS],
         "ollama": ollama,
         "device_info": {"device": device, "compute_type": compute_type},
         "thai_fonts": fonts[:12],
@@ -465,8 +474,9 @@ def api_retranslate(project_id: str, body: RetranslateRequest) -> SubtitleProjec
         }
     )
     translator = SubtitleTranslator()
+    vis_ctx = visual_result_to_translation_context(project.visual_analysis)
     if body.segment_id is not None:
-        ctx_hint: dict[str, object] = {}
+        ctx_hint: dict[str, object] = dict(vis_ctx or {})
         if project.story_summary:
             ctx_hint["summary"] = project.story_summary
         neighbors = [
@@ -487,7 +497,7 @@ def api_retranslate(project_id: str, body: RetranslateRequest) -> SubtitleProjec
             else:
                 new_segs.append(seg)
     else:
-        new_segs = translator.translate_segments(project.segments, opts, use_cache=False)
+        new_segs = translator.translate_segments(project.segments, opts, use_cache=False, context_hint=vis_ctx)
 
     updated = project.model_copy(
         update={
@@ -501,6 +511,105 @@ def api_retranslate(project_id: str, body: RetranslateRequest) -> SubtitleProjec
         }
     )
     return _save_project(updated)
+
+
+class ProjectVisionRequest(BaseModel):
+    gemini_api_key: str = ""
+    gemini_model: str = "auto"
+    max_frames: int = 6
+    custom_prompt: str = ""
+    target_lang: str = "th"
+
+
+@app.post("/api/projects/{project_id}/analyze-vision")
+def api_project_analyze_vision(project_id: str, body: ProjectVisionRequest) -> SubtitleProject:
+    project = _load_project(project_id)
+    vpath = Path(project.video_path)
+    if not vpath.is_file():
+        raise HTTPException(status_code=404, detail="ไม่พบไฟล์วิดีโอของโปรเจค")
+    try:
+        analyzer = GeminiVisionAnalyzer(
+            api_key=body.gemini_api_key,
+            preferred_model=body.gemini_model or "auto",
+        )
+        vis = analyzer.analyze_video(
+            vpath,
+            max_frames=max(1, min(16, int(body.max_frames or 6))),
+            custom_prompt=body.custom_prompt,
+            target_lang=body.target_lang or project.target_lang or "th",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ProhibitedContentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"วิเคราะห์ภาพไม่สำเร็จ: {exc}") from exc
+
+    summary = project.story_summary or (f"[{vis.rating_label_th}] {vis.scene_summary}" if vis.scene_summary else "")
+    updated = project.model_copy(
+        update={
+            "visual_analysis": vis,
+            "vision_model_used": vis.model_used,
+            "story_summary": summary,
+            "updated_at": _now_iso(),
+        }
+    )
+    return _save_project(updated)
+
+
+@app.post("/api/vision/analyze")
+async def api_vision_analyze_upload(
+    file: UploadFile = File(...),
+    gemini_api_key: str = Form(""),
+    gemini_model: str = Form("auto"),
+    max_frames: int = Form(6),
+    custom_prompt: str = Form(""),
+    target_lang: str = Form("th"),
+) -> VisualAnalysisResult:
+    import tempfile
+
+    orig_name = Path(file.filename or "upload.jpg").name
+    ext = Path(orig_name).suffix.lower()
+    allowed_exts = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
+    if ext not in allowed_exts:
+        raise HTTPException(
+            status_code=400,
+            detail=f"รองรับเฉพาะไฟล์รูปภาพ ({', '.join(sorted(IMAGE_EXTENSIONS))}) หรือวิดีโอ ({', '.join(sorted(VIDEO_EXTENSIONS))})",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="subflow_vis_up_") as tmpdir:
+        dst = Path(tmpdir) / f"media{ext}"
+        total_bytes = 0
+        max_bytes = 350 * 1024 * 1024
+        with dst.open("wb") as fp:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(status_code=413, detail="ไฟล์มีขนาดใหญ่เกิน 350 MB")
+                fp.write(chunk)
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="ไฟล์ว่างเปล่า (0 bytes)")
+
+        try:
+            analyzer = GeminiVisionAnalyzer(
+                api_key=gemini_api_key,
+                preferred_model=gemini_model or "auto",
+            )
+            return analyzer.analyze_media(
+                dst,
+                max_frames=max(1, min(16, int(max_frames or 6))),
+                custom_prompt=custom_prompt,
+                target_lang=target_lang or "th",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ProhibitedContentError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"วิเคราะห์ภาพไม่สำเร็จ: {exc}") from exc
 
 
 @app.get("/api/projects/{project_id}/export")

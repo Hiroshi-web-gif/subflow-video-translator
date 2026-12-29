@@ -20,6 +20,33 @@ TranslatorEngine = Literal[
 ]
 WhisperModelSize = Literal["auto", "tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
 ExportVariant = Literal["translated", "bilingual", "original"]
+ContentRating = Literal["normal", "suggestive", "nsfw", "violence"]
+
+
+class VisualSceneCue(BaseModel):
+    """Visual analysis of a sampled video keyframe or standalone image."""
+
+    timestamp: float = Field(default=0.0, ge=0.0)
+    time_label: str = "00:00.0"
+    description: str = ""
+    rating: ContentRating = "normal"
+
+
+class VisualAnalysisResult(BaseModel):
+    """Structured Gemini Vision analysis covering both normal and mature/NSFW visual content."""
+
+    media_type: Literal["image", "video"] = "video"
+    content_rating: ContentRating = "normal"
+    rating_label_th: str = "เนื้อหาทั่วไป (Normal)"
+    is_nsfw: bool = False
+    safety_tags: list[str] = Field(default_factory=list)
+    scene_summary: str = ""
+    characters: str = ""
+    pronoun_and_tone_guide: str = ""
+    on_screen_text: str = ""
+    sampled_frames: int = 0
+    timeline_scenes: list[VisualSceneCue] = Field(default_factory=list)
+    model_used: str = ""
 
 
 class WordTiming(BaseModel):
@@ -78,7 +105,7 @@ class ROI(BaseModel):
 
 
 class ProcessOptions(BaseModel):
-    """User configuration for extraction and quota-free local translation."""
+    """User configuration for extraction, Gemini Vision scene analysis, and translation."""
 
     mode: ExtractionMode = "hybrid"
     source_lang: str = "auto"
@@ -89,6 +116,8 @@ class ProcessOptions(BaseModel):
     translator_engine: TranslatorEngine = "nllb-600m"
     gemini_model: str = "auto"
     gemini_api_key: str = ""
+    visual_analysis: bool = True
+    vision_max_frames: int = Field(default=6, ge=1, le=16)
     ollama_model: str = "qwen2.5:7b"
     ollama_url: str = "http://localhost:11434"
     roi: ROI = Field(default_factory=ROI)
@@ -120,7 +149,9 @@ class SubtitleProject(BaseModel):
     burned_video_path: str | None = None
     speech_model_used: str = ""
     translator_model_used: str = ""
+    vision_model_used: str = ""
     story_summary: str = ""
+    visual_analysis: VisualAnalysisResult | None = None
     created_at: str = ""
     updated_at: str = ""
 

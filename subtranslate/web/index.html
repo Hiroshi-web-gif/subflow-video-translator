@@ -235,6 +235,11 @@
             <span>ขยายเสียงพูดเบา/เสียงแหบอัตโนมัติ (SpeechNorm + DynAudNorm)</span>
           </label>
 
+          <label class="checkbox-row" for="visualAnalysisCheck">
+            <input type="checkbox" id="visualAnalysisCheck" checked />
+            <span>👁️ วิเคราะห์เนื้อหาในภาพ/ฉากด้วย Gemini Vision (ทั้งปกติ &amp; NSFW)</span>
+          </label>
+
           <div class="field">
             <label for="translatorSelect">โมเดลแปลและเกลาภาษา (อ่านบริบททั้งคลิป + สลับรุ่นอัตโนมัติ)</label>
             <select id="translatorSelect">
@@ -309,6 +314,28 @@
           </div>
 
           <div class="alert-box error" id="errorBox" hidden role="alert"></div>
+        </div>
+
+        <!-- Gemini Vision Image / Video Normal & NSFW Analyzer Card -->
+        <div class="control-card" id="visionAnalyzerCard">
+          <h3>👁️ วิเคราะห์เนื้อหาในภาพ (ปกติ &amp; NSFW · Gemini Vision)</h3>
+          <p class="hint-text">
+            เลือกรูปภาพ (.jpg, .png, .webp) หรือวิดีโอ เพื่อวิเคราะห์ฉาก ตัวละคร สรรพนามซับไทย และจำแนกระดับเนื้อหา (Normal / Suggestive / NSFW 18+) ด้วยชุดโมเดล Gemini Vision อัตโนมัติ
+          </p>
+          <div class="field">
+            <label for="visionPromptInput">คำถามหรือจุดที่ต้องการเน้น (ไม่บังคับ)</label>
+            <input type="text" id="visionPromptInput" placeholder="เช่น วิเคราะห์ชุด การกระทำ อารมณ์ และระดับ NSFW..." />
+          </div>
+          <div class="export-grid">
+            <button class="btn btn-secondary" id="analyzeProjectVisionBtn" type="button" disabled>
+              วิเคราะห์วิดีโอปัจจุบัน
+            </button>
+            <label class="btn btn-secondary" for="visionMediaInput" id="visionUploadBtn" style="text-align:center;cursor:pointer;">
+              เลือกรูปภาพ / คลิป
+            </label>
+            <input type="file" id="visionMediaInput" accept="image/*,video/*" hidden />
+          </div>
+          <div class="vision-report-box" id="visionReportBox" hidden></div>
         </div>
 
         <!-- Export Card -->

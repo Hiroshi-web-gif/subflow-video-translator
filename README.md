@@ -15,9 +15,10 @@
 
 | หน้าที่ | โมเดล / เครื่องมือ | จุดเด่น |
 | :--- | :--- | :--- |
+| วิเคราะห์เนื้อหาในภาพ & จำแนกปกติ / NSFW | **Gemini Vision Multi-Model Cascade 16 รุ่น** (`gemini-4-neon/carbon` → `gemini-3-flash-preview` → `gemini-3.1-flash-lite` → `gemma-4`) + `safetySettings: OFF / BLOCK_NONE` | วิเคราะห์ได้ทั้งรูปภาพและเฟรมวิดีโอ จำแนกระดับเนื้อหา (`Normal` / `Suggestive 15+` / `NSFW 18+` / `Violence`) สรุปฉาก ตัวละคร และส่งแนะสรรพนามไทยเข้าขั้นตอนแปลซับอัตโนมัติ |
 | ถอดเสียงพูด + กู้เสียงเบา/เสียงแหบไร้เสียงซ่า | **Noise-Gated Vocal Boost** (`acompressor` + `dynaudnorm`) + **Silero VAD Speech-Island Rescue** + **Faster-Whisper (`auto` → `small` บน GPU / `base` บน CPU)** + **Gemini Audio (`gemini-3.5-transcribe`)** | ตรวจจับฮาร์ดแวร์ GPU/CPU ใน `<0.1 ms` ดันเฉพาะเสียงพูดเบา/เสียงแหบโดยไม่ขยายเสียงซ่าช่วงเงียบ ค้นหาเกาะเสียงพูดที่ตกหล่น 3 ชั้น และตัดปัญหาคำซ้ำท้ายประโยค |
 | จับซับฝังภาพ (Hardsub OCR) | **RapidOCR v3 (PP-OCRv4 Mobile ONNX)** + **Tesseract 5.3** | สกัดเฉพาะเส้นตัวอักษรซับ (ไม่สนฉากหลังขยับ เร็วขึ้น 50 เท่า) + **Binary-search ระดับเฟรม** |
-| อ่านบริบททั้งคลิป & เกลาซับภาษาไทย | **Fast Gemini Auto-Cascade (`gemini-4-neon/carbon` → `gemini-4-hydrogen` → `gemini-3-flash-preview` → `gemini-3.5/3.1-flash-lite` → `gemma-4`)** + สำรอง **NLLB-200** | อ่านบททั้งคลิปก่อนวิเคราะห์โทน/สรรพนาม เกลาคำเป็นภาษาพูดไทยธรรมชาติ กู้คืนบรรทัดตกหล่นอัตโนมัติ และแก้สระอำแตก (`ำ`) 100% |
+| อ่านบริบททั้งคลิป & เกลาซับภาษาไทย | **Fast Gemini Auto-Cascade (`gemini-4-neon/carbon` → `gemini-4-hydrogen` → `gemini-3-flash-preview` → `gemini-3.5/3.1-flash-lite` → `gemma-4`)** + สำรอง **NLLB-200** | อ่านบริบทจากทั้งภาพและเสียงเพื่อกำหนดโทน/สรรพนาม เกลาคำเป็นภาษาพูดไทยธรรมชาติ กู้คืนบรรทัดตกหล่นอัตโนมัติ และแก้สระอำแตก (`ำ`) 100% |
 | ตัดบรรทัดคำไทย & ฝังซับลงวิดีโอ | **Thai Syllable-Safe Line Wrapper** + **FFmpeg `libass`** (`Noto Sans Thai` / `Waree`) | ตัดบรรทัดภาษาไทยตามพยางค์/คำเชื่อมอัตโนมัติ ไม่ล้นขอบจอคลิปแนวตั้ง `9:16` / `16:9` รองรับไฟล์ `.MOV` จาก iPhone และกล่องทึบปิดทับซับเดิม |
 
 ## การติดตั้ง (บนเครื่องของคุณ)

@@ -142,36 +142,41 @@ class GeminiAudioTranscriber:
                 }
             ]
         }
-        if json_mode:
+        is_gemma = model_id.startswith("gemma-")
+        if not is_gemma:
+            payload["safetySettings"] = [
+                {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "OFF"},
+                {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "OFF"},
+                {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "OFF"},
+                {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "OFF"},
+            ]
+        if json_mode and not is_gemma:
             gen_cfg: dict[str, object] = {"responseMimeType": "application/json"}
             if "flash" in model_id or "helium" in model_id or "hydrogen" in model_id:
                 gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
             payload["generationConfig"] = gen_cfg
 
-        resp = httpx.post(
-            url,
-            headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-            json=payload,
-            timeout=timeout,
-        )
-        if resp.status_code == 400 and json_mode:
+        headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
+        resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+        if resp.status_code == 400 and not is_gemma:
             low = resp.text.lower()
-            if "thinking" in low:
+            if "safety" in low or "threshold" in low or "harm_category" in low:
+                payload["safetySettings"] = [
+                    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+                    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+                    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+                    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+                ]
+                resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+                if resp.status_code == 400 and ("safety" in resp.text.lower() or "threshold" in resp.text.lower()):
+                    payload.pop("safetySettings", None)
+                    resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+            if resp.status_code == 400 and json_mode and "thinking" in resp.text.lower():
                 payload["generationConfig"] = {"responseMimeType": "application/json"}
-                resp = httpx.post(
-                    url,
-                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-                    json=payload,
-                    timeout=timeout,
-                )
-            elif "json" in low:
+                resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+            elif resp.status_code == 400 and json_mode and "json" in resp.text.lower():
                 payload.pop("generationConfig", None)
-                resp = httpx.post(
-                    url,
-                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-                    json=payload,
-                    timeout=timeout,
-                )
+                resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
         resp.raise_for_status()
         data = resp.json()
         candidates = data.get("candidates") or []
